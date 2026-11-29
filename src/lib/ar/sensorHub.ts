@@ -15,7 +15,7 @@ import {
   normalizeCompassDeg,
   radiansToDegrees,
 } from './geoMath';
-import type { GpsFix, HeadingSample } from './types';
+import type { GpsFix, GpsStatus, HeadingSample } from './types';
 
 export interface EnvironmentCapabilities {
   isMobile: boolean;
@@ -113,6 +113,8 @@ export class SensorHub {
   private gpsBuffer: GpsFix[] = [];
   private latestGpsFix: GpsFix | null = null;
   private weightedGpsFix: GpsFix | null = null;
+  private gpsStatus: GpsStatus = 'idle';
+  private gpsErrorMessage: string | null = null;
 
   private headingBuffer: HeadingSample[] = [];
   private latestHeading: HeadingSample | null = null;
@@ -135,23 +137,36 @@ export class SensorHub {
   private headingListeners = new Set<(sample: HeadingSample) => void>();
   private stepListeners = new Set<(stepLengthMeters: number) => void>();
 
+  /**
+   * Must be invoked directly inside a user tap handler!
+   * IMPORTANT (iOS Safari): Kick off Geolocation, DeviceOrientation.requestPermission(),
+   * and DeviceMotion.requestPermission() SYNCHRONOUSLY in the same synchronous turn of the
+   * click handler BEFORE any `await` — awaiting one permission dialog consumes Safari's
+   * transient user activation and silently suppresses subsequent permission prompts.
+   */
   public async requestPermissions(): Promise<{
     orientationGranted: boolean;
     motionGranted: boolean;
     gpsStarted: boolean;
   }> {
-    let orientationGranted = true;
-    let motionGranted = true;
+    // 1. Trigger Geolocation inside the live user gesture (re-creates watch if a non-gesture warmup failed)
+    const gpsStarted = this.startGpsWatch(!this.latestGpsFix);
+    if (!this.latestGpsFix) {
+      this.triggerImmediateGpsSeed();
+    }
+
+    // 2. Kick off both iOS motion & orientation permission requests synchronously in the same turn
+    let orientPromise: Promise<'granted' | 'denied'> | null = null;
+    let motionPromise: Promise<'granted' | 'denied'> | null = null;
 
     if (typeof DeviceOrientationEvent !== 'undefined') {
       const doe = DeviceOrientationEvent as DeviceOrientationEventWithPermission;
       if (typeof doe.requestPermission === 'function') {
         try {
-          const result = await doe.requestPermission();
-          orientationGranted = result === 'granted';
+          orientPromise = doe.requestPermission();
         } catch (err) {
-          console.warn('[SensorHub] DeviceOrientation permission failed:', err);
-          orientationGranted = false;
+          console.warn('[SensorHub] DeviceOrientation permission error:', err);
+          orientPromise = Promise.resolve('denied');
         }
       }
     }
@@ -160,24 +175,131 @@ export class SensorHub {
       const dme = DeviceMotionEvent as DeviceMotionEventWithPermission;
       if (typeof dme.requestPermission === 'function') {
         try {
-          const result = await dme.requestPermission();
-          motionGranted = result === 'granted';
+          motionPromise = dme.requestPermission();
         } catch (err) {
-          console.warn('[SensorHub] DeviceMotion permission failed:', err);
-          motionGranted = false;
+          console.warn('[SensorHub] DeviceMotion permission error:', err);
+          motionPromise = Promise.resolve('denied');
         }
       }
     }
 
+    let orientationGranted = true;
+    let motionGranted = true;
+
+    if (orientPromise) {
+      try {
+        orientationGranted = (await orientPromise) === 'granted';
+      } catch {
+        orientationGranted = false;
+      }
+    }
+
+    if (motionPromise) {
+      try {
+        motionGranted = (await motionPromise) === 'granted';
+      } catch {
+        motionGranted = false;
+      }
+    }
+
     this.startOrientationAndMotion();
-    const gpsStarted = this.startGpsWatch();
 
     return { orientationGranted, motionGranted, gpsStarted };
   }
 
-  public startGpsWatch(): boolean {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) return false;
-    if (this.gpsWatchId !== null) return true;
+  private handleGeolocationError(err: GeolocationPositionError): void {
+    console.warn('[SensorHub] Geolocation error:', err.code, err.message);
+    if (err.code === 1) {
+      // PERMISSION_DENIED
+      this.gpsStatus = 'denied';
+      this.gpsErrorMessage =
+        'Location access is blocked. Tap Enable Location or allow Location for Safari/Chrome in Settings.';
+      if (this.gpsWatchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(this.gpsWatchId);
+        this.gpsWatchId = null;
+      }
+      return;
+    }
+
+    if (!this.latestGpsFix) {
+      this.gpsStatus = err.code === 3 ? 'timeout' : 'unavailable';
+      this.gpsErrorMessage =
+        err.code === 3
+          ? 'Indoor GPS signal is weak — trying Wi-Fi / cellular location…'
+          : 'Waiting for device location signal…';
+      // Indoor fallback: if high-accuracy satellite lock times out indoors, request a fast Wi-Fi/cell fix
+      this.requestCoarseFallbackFix();
+    }
+  }
+
+  private requestCoarseFallbackFix(): void {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const fix: GpsFix = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : 65,
+          timestamp: pos.timestamp || Date.now(),
+          speed: pos.coords.speed,
+          heading: pos.coords.heading,
+        };
+        this.ingestGpsFix(fix);
+      },
+      () => {
+        // Keep status as timeout/unavailable so HUD can offer a one-tap retry
+      },
+      {
+        enableHighAccuracy: false,
+        maximumAge: 30000,
+        timeout: 6000,
+      }
+    );
+  }
+
+  /** Fires a fast initial getCurrentPosition alongside watchPosition inside user gesture */
+  private triggerImmediateGpsSeed(): void {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const fix: GpsFix = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : 50,
+          timestamp: pos.timestamp || Date.now(),
+          speed: pos.coords.speed,
+          heading: pos.coords.heading,
+        };
+        this.ingestGpsFix(fix);
+      },
+      (err) => {
+        this.handleGeolocationError(err);
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 10000,
+        timeout: 6000,
+      }
+    );
+  }
+
+  public startGpsWatch(forceRestart = false): boolean {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      this.gpsStatus = 'unavailable';
+      this.gpsErrorMessage = 'Geolocation is not supported by this browser.';
+      return false;
+    }
+
+    if (this.gpsWatchId !== null) {
+      if (!forceRestart) return true;
+      navigator.geolocation.clearWatch(this.gpsWatchId);
+      this.gpsWatchId = null;
+    }
+
+    if (!this.latestGpsFix) {
+      this.gpsStatus = 'requesting';
+      this.gpsErrorMessage = null;
+    }
 
     this.gpsWatchId = navigator.geolocation.watchPosition(
       (pos) => {
@@ -192,12 +314,12 @@ export class SensorHub {
         this.ingestGpsFix(fix);
       },
       (err) => {
-        console.warn('[SensorHub] Geolocation error:', err.code, err.message);
+        this.handleGeolocationError(err);
       },
       {
         enableHighAccuracy: true,
-        maximumAge: 1000,
-        timeout: 12000,
+        maximumAge: 5000,
+        timeout: 10000,
       }
     );
     return true;
@@ -209,6 +331,8 @@ export class SensorHub {
   }
 
   private ingestGpsFix(fix: GpsFix): void {
+    this.gpsStatus = 'active';
+    this.gpsErrorMessage = null;
     const refTime = fix.timestamp || Date.now();
     const maxAcceptable = AR_GAMEPLAY_CONFIG.tracking.gpsMaxAcceptableAccuracyMeters;
 
@@ -431,52 +555,81 @@ export class SensorHub {
 
   /**
    * Flushes stale buffered GPS/compass samples and requests a fresh high-accuracy fix
-   * for on-screen map realignment without refreshing the page.
+   * for on-screen map realignment or location permission retry without refreshing the page.
    */
   public async requestFreshGpsFix(timeoutMs = 3000): Promise<GpsFix | null> {
     this.gpsBuffer = [];
     this.headingBuffer = [];
 
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      this.gpsStatus = 'unavailable';
       return this.latestGpsFix;
     }
 
+    // Ensure continuous watch is running (or restarted inside this user gesture if previously denied/failed)
+    this.startGpsWatch(this.gpsWatchId === null || this.gpsStatus === 'denied');
+
     return new Promise<GpsFix | null>((resolve) => {
       let settled = false;
+      const acceptPosition = (pos: GeolocationPosition, defaultAcc: number) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        const fresh: GpsFix = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : defaultAcc,
+          timestamp: pos.timestamp || Date.now(),
+          speed: pos.coords.speed,
+          heading: pos.coords.heading,
+        };
+        // Bypass teleport rejection during explicit user-triggered map realignment
+        this.gpsStatus = 'active';
+        this.gpsErrorMessage = null;
+        this.latestGpsFix = fresh;
+        this.gpsBuffer = [fresh];
+        this.weightedGpsFix = fresh;
+        for (const listener of this.gpsListeners) {
+          listener(fresh);
+        }
+        resolve(fresh);
+      };
+
       const timer = window.setTimeout(() => {
         if (!settled) {
           settled = true;
           resolve(this.latestGpsFix);
         }
-      }, timeoutMs);
+      }, timeoutMs + 1500);
 
       navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          if (settled) return;
-          settled = true;
-          window.clearTimeout(timer);
-          const fresh: GpsFix = {
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : 25,
-            timestamp: pos.timestamp || Date.now(),
-            speed: pos.coords.speed,
-            heading: pos.coords.heading,
-          };
-          // Bypass teleport rejection during explicit user-triggered map realignment
-          this.latestGpsFix = fresh;
-          this.gpsBuffer = [fresh];
-          this.weightedGpsFix = fresh;
-          for (const listener of this.gpsListeners) {
-            listener(fresh);
+        (pos) => acceptPosition(pos, 25),
+        (err) => {
+          this.handleGeolocationError(err);
+          if (err.code === 1 || settled) {
+            if (!settled) {
+              settled = true;
+              window.clearTimeout(timer);
+              resolve(this.latestGpsFix);
+            }
+            return;
           }
-          resolve(fresh);
-        },
-        () => {
-          if (settled) return;
-          settled = true;
-          window.clearTimeout(timer);
-          resolve(this.latestGpsFix);
+          // High-accuracy GPS timed out or was unavailable indoors — try fast Wi-Fi/cellular fix
+          navigator.geolocation.getCurrentPosition(
+            (coarsePos) => acceptPosition(coarsePos, 65),
+            () => {
+              if (!settled) {
+                settled = true;
+                window.clearTimeout(timer);
+                resolve(this.latestGpsFix);
+              }
+            },
+            {
+              enableHighAccuracy: false,
+              maximumAge: 15000,
+              timeout: Math.max(1200, Math.round(timeoutMs * 0.6)),
+            }
+          );
         },
         {
           enableHighAccuracy: true,
@@ -485,6 +638,14 @@ export class SensorHub {
         }
       );
     });
+  }
+
+  public getGpsStatus(): GpsStatus {
+    return this.gpsStatus;
+  }
+
+  public getGpsError(): string | null {
+    return this.gpsErrorMessage;
   }
 
   public getWeightedGpsFix(): GpsFix | null {

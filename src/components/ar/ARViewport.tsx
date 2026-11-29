@@ -192,6 +192,10 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     engine.syncExternalCollections(externalCollectedRef.current);
     engineRef.current = engine;
 
+    if (hunt.type === 'geolocation' && preferredMode !== 'simulator') {
+      sensorHub.startGpsWatch();
+    }
+
     // Pick initial GPS origin for Simulator mode (center near first geolocation pin!)
     let simOrigin: { lat: number; lng: number } | undefined;
     if (hunt.type === 'geolocation') {
@@ -674,6 +678,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           statusDetail,
           fps: currentFps,
           gpsFix,
+          gpsStatus: sensorHub.getGpsStatus(),
+          gpsError: sensorHub.getGpsError(),
           headingDeg,
           yawOffsetDeg: engine.getSlamToNorthYawDeg(),
           walkCalibrated: engine.isWalkCalibrated(),
