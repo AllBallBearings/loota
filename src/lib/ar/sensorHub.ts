@@ -446,11 +446,15 @@ export class SensorHub {
         const e = rawEvent as WebkitDeviceOrientationEvent;
         if (e.alpha === null || e.beta === null || e.gamma === null) return;
 
+        const isAbsoluteEvent = Boolean(
+          e.absolute || rawEvent.type === 'deviceorientationabsolute'
+        );
+
         this.latestOrientation = {
           alpha: e.alpha,
           beta: e.beta,
           gamma: e.gamma,
-          absolute: Boolean(e.absolute || rawEvent.type === 'deviceorientationabsolute'),
+          absolute: isAbsoluteEvent,
         };
 
         let headingDeg: number | null = null;
@@ -459,26 +463,55 @@ export class SensorHub {
 
         if (typeof e.webkitCompassHeading === 'number' && !Number.isNaN(e.webkitCompassHeading)) {
           // On iOS, webkitCompassAccuracy < 0 (-1) indicates an uncalibrated/invalid reading
-          if (typeof e.webkitCompassAccuracy === 'number' && (e.webkitCompassAccuracy < 0 || e.webkitCompassAccuracy > 50)) {
+          if (
+            typeof e.webkitCompassAccuracy === 'number' &&
+            (e.webkitCompassAccuracy < 0 || e.webkitCompassAccuracy > 65)
+          ) {
             return;
           }
-          headingDeg = normalizeCompassDeg(e.webkitCompassHeading);
+
+          // IMPORTANT (iOS upright AR fix):
+          // Safari's `webkitCompassHeading` measures the azimuth of the phone's TOP edge (+Y),
+          // whereas in AR the user looks through the REAR CAMERA (-Z). When the phone is held
+          // upright in portrait (beta ~ 75°-105°) with slight side roll (gamma != 0), the top
+          // edge pitches toward the sky and `webkitCompassHeading` can swing wildly by 30°-90°!
+          // Reconstruct the true compass-aligned alpha (`360 - webkitCompassHeading` when flat)
+          // and project the rear-camera `-Z` axis onto East-North when held upright.
+          const rawWebkitHeading = normalizeCompassDeg(e.webkitCompassHeading);
+          if (Math.abs(e.beta) >= 45 && Math.abs(e.beta) <= 135) {
+            // Compute what W3C alpha corresponds to this True-North top-edge azimuth, then
+            // extract the 3D rear-camera (-Z) horizontal bearing so upright roll never skews North.
+            const topEdgeBearingFromAlpha = this.extractTopEdgeHeadingFromEuler(
+              e.alpha,
+              e.beta,
+              e.gamma
+            );
+            if (topEdgeBearingFromAlpha !== null) {
+              const alphaOffset = normalizeCompassDeg(rawWebkitHeading - topEdgeBearingFromAlpha);
+              const calibratedAlpha = normalizeCompassDeg(e.alpha - alphaOffset);
+              headingDeg = this.extract3DCompassHeadingDeg(calibratedAlpha, e.beta, e.gamma);
+            } else {
+              headingDeg = rawWebkitHeading;
+            }
+          } else {
+            headingDeg = rawWebkitHeading;
+          }
+
           accuracyDeg =
             typeof e.webkitCompassAccuracy === 'number' && e.webkitCompassAccuracy > 0
               ? e.webkitCompassAccuracy
               : 15;
           isTrueNorth = true;
-        } else if (e.absolute || rawEvent.type === 'deviceorientationabsolute') {
+        } else if (isAbsoluteEvent) {
           headingDeg = this.extract3DCompassHeadingDeg(e.alpha, e.beta, e.gamma);
           accuracyDeg = 18;
           isTrueNorth = true;
-        } else {
-          headingDeg = this.extract3DCompassHeadingDeg(e.alpha, e.beta, e.gamma);
-          accuracyDeg = 45;
-          isTrueNorth = false;
         }
+        // NOTE: Never ingest non-absolute `deviceorientation` events into compass heading!
+        // Relative `e.alpha` starts at 0° in whatever direction the phone happened to face on
+        // page load (e.g. facing West -> reports 0° "North") and pollutes True North!
 
-        if (headingDeg !== null) {
+        if (headingDeg !== null && isTrueNorth) {
           const sample: HeadingSample = {
             headingDeg,
             accuracyDeg,
@@ -534,16 +567,40 @@ export class SensorHub {
     }
   }
 
+  private extractTopEdgeHeadingFromEuler(
+    alphaDeg: number,
+    betaDeg: number,
+    gammaDeg: number
+  ): number | null {
+    const a = degreesToRadians(alphaDeg);
+    const b = degreesToRadians(betaDeg);
+    const g = degreesToRadians(gammaDeg);
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const cb = Math.cos(b);
+    void g;
+    const topEast = -sa * cb;
+    const topNorth = ca * cb;
+    if (Math.hypot(topEast, topNorth) < 0.12) return null;
+    return normalizeCompassDeg(radiansToDegrees(Math.atan2(topEast, topNorth)));
+  }
+
   private ingestHeading(sample: HeadingSample): void {
     const now = sample.timestamp;
     this.latestHeading = sample;
-    this.headingBuffer = this.headingBuffer.filter((h) => now - h.timestamp < 2000);
+    // Short 350ms window (max 6 samples) so turning West/East updates heading immediately
+    // with zero multi-second phase lag!
+    this.headingBuffer = this.headingBuffer.filter((h) => now - h.timestamp < 350);
 
-    // Reject compass spikes when user is spinning fast (> 35 deg/s)
-    const yawRate = Math.abs(this.latestMotion?.alphaRateDeg ?? 0);
-    if (yawRate < 35) {
+    // Only skip buffering during violent phone whip-pans (> 140 deg/s around vertical axis).
+    // Note: in portrait AR, `rotationRate.alpha` is pitch/nodding and `rotationRate.beta` is pan!
+    const panRate = Math.hypot(
+      this.latestMotion?.alphaRateDeg ?? 0,
+      this.latestMotion?.betaRateDeg ?? 0
+    );
+    if (panRate < 140) {
       this.headingBuffer.push(sample);
-      if (this.headingBuffer.length > 20) {
+      if (this.headingBuffer.length > 6) {
         this.headingBuffer.shift();
       }
     }
@@ -661,11 +718,13 @@ export class SensorHub {
   }
 
   public getSmoothedHeadingDeg(): number | null {
-    if (this.headingBuffer.length === 0) {
+    const now = Date.now();
+    const fresh = this.headingBuffer.filter((h) => now - h.timestamp < 400);
+    if (fresh.length === 0) {
       return this.latestHeading?.headingDeg ?? null;
     }
     const meanRad = circularMeanRad(
-      this.headingBuffer.map((h) => ({
+      fresh.map((h) => ({
         rad: degreesToRadians(h.headingDeg),
         weight: 1 / Math.max(5, h.accuracyDeg),
       }))

@@ -61,6 +61,10 @@ export class GeoAnchorEngine {
   private manualYawLocked = false;
   private hasHeadingSeed = false;
   private walkCalibrated = false;
+  private lastCompassTimestamp = 0;
+  private sustainedCompassMismatchSec = 0;
+  private prevCameraSlamYaw: number | null = null;
+  private turnSettleCooldownSec = 0;
 
   // GPS drift filter state (only runs when a NEW GPS timestamp arrives)
   private lastProcessedGpsTimestamp = 0;
@@ -99,18 +103,137 @@ export class GeoAnchorEngine {
     if (anchor) anchor.collected = true;
   }
 
-  public seedInitialHeading(headingDeg: number, cameraYawRad = 0): void {
+  public seedInitialHeading(
+    headingDeg: number,
+    cameraYawRad = 0,
+    cameraPosition?: THREE.Vector3
+  ): void {
     if (this.walkCalibrated || this.manualYawLocked) return;
     // Compass headingDeg is the clockwise azimuth of camera forward from True North.
     // cameraYawRad is passed as -cameraSlamYaw so SLAM -Z azimuth = headingRad - cameraSlamYaw.
     const estimatedSlamYaw = normalizeAngleRad(degreesToRadians(headingDeg) + cameraYawRad);
+    const oldYaw = this.getEffectiveYawRad();
     if (!this.hasHeadingSeed) {
       this.baseSlamToNorthYawRad = estimatedSlamYaw;
       this.hasHeadingSeed = true;
     } else {
       // Gentle pre-lock refinement
-      this.baseSlamToNorthYawRad = lerpAngleRad(this.baseSlamToNorthYawRad, estimatedSlamYaw, 0.12);
+      this.baseSlamToNorthYawRad = lerpAngleRad(this.baseSlamToNorthYawRad, estimatedSlamYaw, 0.15);
     }
+    if (cameraPosition && this.hasInitializedOrigin) {
+      const newYaw = this.getEffectiveYawRad();
+      this.rotateWorldFrameAroundCamera(oldYaw, newYaw, cameraPosition, true);
+    }
+  }
+
+  /**
+   * Continuous complementary compass-to-SLAM fusion:
+   *  - Before walk calibration, smoothly tracks True North from fresh magnetometer samples
+   *    (deadband <= 3° prevents visual shimmer; sustained mismatches > 20° converge quickly
+   *    in ~0.7s so an initial uncalibrated reading never leaves West labeled as North).
+   *  - Also snaps existing anchors around the player when the VERY FIRST compass reading
+   *    arrives after pins have already spawned at default 0°.
+   */
+  private applyContinuousCompassFusion(
+    headingDeg: number,
+    headingAccuracyDeg: number,
+    headingTimestamp: number,
+    cameraSlamYaw: number,
+    cameraPosition: THREE.Vector3,
+    dtSec: number
+  ): void {
+    if (this.manualYawLocked) return;
+
+    const targetSlamYaw = normalizeAngleRad(degreesToRadians(headingDeg) - cameraSlamYaw);
+
+    const oldYawSnapshot = this.prevCameraSlamYaw;
+    this.prevCameraSlamYaw = cameraSlamYaw;
+    const slamTurnRateDegPerSec =
+      oldYawSnapshot !== null && dtSec > 0
+        ? Math.abs(radiansToDegrees(shortestAngleDeltaRad(oldYawSnapshot, cameraSlamYaw))) / dtSec
+        : 0;
+
+    if (slamTurnRateDegPerSec > 18) {
+      this.turnSettleCooldownSec = 0.25;
+      this.sustainedCompassMismatchSec = 0;
+    } else if (this.turnSettleCooldownSec > 0) {
+      this.turnSettleCooldownSec = Math.max(0, this.turnSettleCooldownSec - dtSec);
+    }
+
+    // First-ever compass reading: snap immediately (even if origin/pins already spawned at 0°!)
+    if (!this.hasHeadingSeed) {
+      const oldYaw = this.getEffectiveYawRad();
+      this.baseSlamToNorthYawRad = targetSlamYaw;
+      this.hasHeadingSeed = true;
+      this.lastCompassTimestamp = headingTimestamp;
+      this.sustainedCompassMismatchSec = 0;
+      const newYaw = this.getEffectiveYawRad();
+      this.rotateWorldFrameAroundCamera(oldYaw, newYaw, cameraPosition, true);
+      return;
+    }
+
+    // While actively panning/turning, 6DoF SLAM tracks rotation at 0ms latency — wait 250ms
+    // after turning stops before fusing magnetometer so lagged compass samples never pull pins!
+    if (this.turnSettleCooldownSec > 0) {
+      return;
+    }
+
+    // Once outdoor straight-walk GPS trajectory has locked True North, trust 6DoF SLAM
+    // (only apply ultra-gentle drift trim if high-accuracy compass agrees within 35°)
+    const deltaRad = shortestAngleDeltaRad(this.baseSlamToNorthYawRad, targetSlamYaw);
+    const absDeltaDeg = Math.abs(radiansToDegrees(deltaRad));
+
+    // Ignore stale compass readings (> 1.5s old) so frozen sensors never pull SLAM
+    if (headingTimestamp > 0 && Date.now() - headingTimestamp > 1500) {
+      return;
+    }
+    this.lastCompassTimestamp = headingTimestamp;
+
+    // 3° deadband eliminates high-frequency magnetometer micro-jitter
+    if (absDeltaDeg <= 3.0) {
+      this.sustainedCompassMismatchSec = 0;
+      return;
+    }
+
+    if (this.walkCalibrated) {
+      if (headingAccuracyDeg <= 22 && absDeltaDeg <= 35) {
+        const oldYaw = this.getEffectiveYawRad();
+        const gentleGain = Math.min(0.15, 0.25 * dtSec);
+        this.baseSlamToNorthYawRad = normalizeAngleRad(
+          this.baseSlamToNorthYawRad + deltaRad * gentleGain
+        );
+        const newYaw = this.getEffectiveYawRad();
+        this.rotateWorldFrameAroundCamera(oldYaw, newYaw, cameraPosition, false);
+      }
+      return;
+    }
+
+    // Pre-walk-calibration: continuous responsive True-North tracking!
+    // Require 0.16s of sustained mismatch for large jumps (> 25°) to reject 1-sample glitches,
+    // then converge briskly (~3.6 rad/s gain, capped at 140 deg/s) so loot locks onto True North
+    // within < 1 second instead of lagging for several seconds.
+    if (absDeltaDeg > 25) {
+      this.sustainedCompassMismatchSec += dtSec;
+      if (this.sustainedCompassMismatchSec < 0.16) {
+        return;
+      }
+    } else {
+      this.sustainedCompassMismatchSec = 0;
+    }
+
+    const accuracyWeight = headingAccuracyDeg <= 22 ? 1.0 : headingAccuracyDeg <= 38 ? 0.7 : 0.4;
+    const gainPerSec = (absDeltaDeg > 20 ? 3.6 : 2.6) * accuracyWeight;
+    const maxStepRad = degreesToRadians(140) * dtSec;
+    const stepRad = Math.max(
+      -maxStepRad,
+      Math.min(maxStepRad, deltaRad * Math.min(1, gainPerSec * dtSec))
+    );
+
+    const oldYaw = this.getEffectiveYawRad();
+    this.baseSlamToNorthYawRad = normalizeAngleRad(this.baseSlamToNorthYawRad + stepRad);
+    const newYaw = this.getEffectiveYawRad();
+    // Snap both near & far anchors cleanly around the player while compass settles
+    this.rotateWorldFrameAroundCamera(oldYaw, newYaw, cameraPosition, true);
   }
 
   /**
@@ -287,12 +410,31 @@ export class GeoAnchorEngine {
     gpsFix: GpsFix | null;
     rawGpsFix?: GpsFix | null;
     headingDeg: number | null;
+    headingAccuracyDeg?: number;
+    headingTimestamp?: number;
+    dtSec?: number;
   }): ARPinAnchorState[] {
-    const { cameraPosition, cameraForward, gpsFix, rawGpsFix, headingDeg } = params;
+    const {
+      cameraPosition,
+      cameraForward,
+      gpsFix,
+      rawGpsFix,
+      headingDeg,
+      headingAccuracyDeg = 18,
+      headingTimestamp = 0,
+      dtSec = 1 / 60,
+    } = params;
     const cameraSlamYaw = extractCameraSlamYaw(cameraForward);
 
-    if (headingDeg !== null && !this.hasHeadingSeed) {
-      this.seedInitialHeading(headingDeg, -cameraSlamYaw);
+    if (headingDeg !== null) {
+      this.applyContinuousCompassFusion(
+        headingDeg,
+        headingAccuracyDeg,
+        headingTimestamp,
+        cameraSlamYaw,
+        cameraPosition,
+        Math.min(0.1, Math.max(0.004, dtSec))
+      );
     }
 
     if (!this.hasInitializedOrigin) {

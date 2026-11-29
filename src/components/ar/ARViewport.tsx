@@ -351,12 +351,16 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       const gpsFix = sensorHub.getWeightedGpsFix();
       const rawGpsFix = sensorHub.getLatestRawGpsFix();
       const headingDeg = sensorHub.getSmoothedHeadingDeg();
+      const latestHeading = sensorHub.getLatestHeading();
       const anchors = engine.update({
         cameraPosition: camera.position,
         cameraForward: camForward,
         gpsFix,
         rawGpsFix,
         headingDeg,
+        headingAccuracyDeg: latestHeading?.accuracyDeg ?? 18,
+        headingTimestamp: latestHeading?.timestamp ?? 0,
+        dtSec: dt,
       });
 
       // Sync meshes with anchor states
@@ -488,8 +492,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         rec.bundle.farDistanceSprite.visible = showFarGlow;
 
         if (showFarGlow) {
-          // Scale proportionally to distance so the soft veil & distance pill stay crisp at 100ft–500ft
-          const scaledWidth = Math.max(2.4, dist * 0.12);
+          // Scale proportionally to distance so the soft veil & distance pill stay crisp at 100ft–1000ft+
+          const scaledWidth = Math.max(2.6, dist * 0.13);
           rec.bundle.farBeacon.scale.set(scaledWidth, scaledWidth, 1);
           rec.bundle.farBeacon.position.y = scaledWidth * 0.65;
           // Cylindrical billboard: stays upright while facing the camera horizontally
@@ -500,12 +504,18 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           rec.bundle.farBeacon.rotation.set(0, yawToCam, 0);
           beaconMat.opacity = rec.farBeaconOpacity;
 
-          // Distance readout layered cleanly above the glowing core
-          const labelW = Math.max(1.8, dist * 0.095);
-          rec.bundle.farDistanceSprite.scale.set(labelW, labelW * (96 / 256), 1);
-          rec.bundle.farDistanceSprite.position.y = scaledWidth * 0.45;
+          // Size the distance pill directly from the camera's horizontal view frustum at `dist`
+          // so it occupies ~28% of a mobile screen's width (~110 CSS px wide / ~44 CSS px tall)
+          // regardless of whether the loot is 110 ft or 900 ft away!
+          const vFovRad = (camera.fov * Math.PI) / 180;
+          const visibleHeightAtDist = 2 * dist * Math.tan(vFovRad * 0.5);
+          const visibleWidthAtDist = visibleHeightAtDist * Math.max(0.45, camera.aspect || 0.56);
+          const labelW = Math.max(3.6, visibleWidthAtDist * 0.28);
+          const labelH = labelW * (256 / 640);
+          rec.bundle.farDistanceSprite.scale.set(labelW, labelH, 1);
+          rec.bundle.farDistanceSprite.position.y = Math.max(scaledWidth * 0.52, labelH * 0.68);
           rec.bundle.updateFarDistanceText(formatDistanceFeet(dist));
-          labelMat.opacity = Math.min(1, rec.farBeaconOpacity * 1.45);
+          labelMat.opacity = Math.min(1, rec.farBeaconOpacity * 1.5);
         } else {
           beaconMat.opacity = 0;
           labelMat.opacity = 0;
