@@ -47,6 +47,7 @@ export default function HuntCreatorStudio() {
   const [mapView, setMapView] = useState<'roadmap' | 'satellite'>('roadmap');
   const [dockOpen, setDockOpen] = useState(true);
   const [mobilePane, setMobilePane] = useState<'canvas' | 'setup'>('canvas');
+  const [isLocatingGps, setIsLocatingGps] = useState(false);
 
   // Smart collapsible accordion state: Mode + Details open, Contact auto-collapses once saved
   const [openSteps, setOpenSteps] = useState<Record<AccordionKey, boolean>>({
@@ -791,11 +792,33 @@ export default function HuntCreatorStudio() {
                   <button
                     type="button"
                     className="btn btn--subtle btn--sm"
-                    onClick={() => mapComponentRef.current?.recenterToUser()}
+                    disabled={isLocatingGps}
+                    onClick={async () => {
+                      if (!mapComponentRef.current || isLocatingGps) return;
+                      setIsLocatingGps(true);
+                      try {
+                        const ok = await mapComponentRef.current.recenterToUser();
+                        if (ok) {
+                          pushToast('Centered on your current GPS location!', 'ok');
+                        }
+                      } finally {
+                        setIsLocatingGps(false);
+                      }
+                    }}
                     title="Jump to my current GPS location"
+                    data-testid="studio-my-gps-btn"
                   >
-                    <Icons.Locate size={15} weight="fill" style={{ color: 'var(--sky)' }} />
-                    My GPS
+                    {isLocatingGps ? (
+                      <>
+                        <span className="spinner" style={{ width: 13, height: 13 }} />
+                        Locating…
+                      </>
+                    ) : (
+                      <>
+                        <Icons.Locate size={15} weight="fill" style={{ color: 'var(--sky)' }} />
+                        My GPS
+                      </>
+                    )}
                   </button>
                 </>
               )}
