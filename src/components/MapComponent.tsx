@@ -28,7 +28,7 @@ export interface MapComponentRef {
   clearAllPins: () => void;
   highlightPin: (pinId: string) => void;
   showInfoWindow: (pinId: string, title: string, description: string) => void;
-  recenterToUser: () => void;
+  recenterToUser: () => Promise<boolean>;
   fitAllPins: () => void;
 }
 
@@ -93,6 +93,9 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
 ) => {
   const mapRef = useRef<google.maps.Map | null>(null);
   const infoWindowRef = useRef<google.maps.InfoWindow | null>(null);
+  const userLocationMarkerRef = useRef<google.maps.Marker | null>(null);
+  const userAccuracyCircleRef = useRef<google.maps.Circle | null>(null);
+  const pendingUserCenterRef = useRef<{ lat: number; lng: number; accuracy?: number } | null>(null);
   const [markerData, setMarkerData] = useState<MapMarker[]>(initialMarkers);
   const currentGoogleMarkers = useRef<google.maps.Marker[]>([]);
   const markerPinMap = useRef<Map<string, google.maps.Marker>>(new Map());
@@ -224,25 +227,124 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
     setMarkerData([]);
   }, []);
 
-  const recenterToUser = useCallback(() => {
-    if (!navigator.geolocation) {
+  const applyUserLocationToMap = useCallback(
+    (pos: { lat: number; lng: number; accuracy?: number }) => {
+      pendingUserCenterRef.current = pos;
+      if (!mapRef.current || !window.google?.maps) return;
+
+      // setCenter reliably jumps across arbitrary distances (e.g. default NYC -> user's state)
+      mapRef.current.setCenter({ lat: pos.lat, lng: pos.lng });
+      mapRef.current.setZoom(18);
+
+      // Render/update a crisp "You Are Here" blue GPS dot + accuracy halo (clickable: false so pin drops still work right at your feet!)
+      if (!userLocationMarkerRef.current) {
+        userLocationMarkerRef.current = new window.google.maps.Marker({
+          position: { lat: pos.lat, lng: pos.lng },
+          map: mapRef.current,
+          clickable: false,
+          zIndex: 5,
+          title: 'Your current GPS location',
+          icon: {
+            path: window.google.maps.SymbolPath.CIRCLE,
+            fillColor: '#1E88E5',
+            fillOpacity: 1,
+            strokeColor: '#FFFDF8',
+            strokeWeight: 3,
+            scale: 7.5,
+          },
+        });
+      } else {
+        userLocationMarkerRef.current.setMap(mapRef.current);
+        userLocationMarkerRef.current.setPosition({ lat: pos.lat, lng: pos.lng });
+      }
+
+      if (typeof pos.accuracy === 'number' && Number.isFinite(pos.accuracy) && pos.accuracy > 0) {
+        const radiusMeters = Math.max(6, Math.min(120, pos.accuracy));
+        if (!userAccuracyCircleRef.current) {
+          userAccuracyCircleRef.current = new window.google.maps.Circle({
+            map: mapRef.current,
+            center: { lat: pos.lat, lng: pos.lng },
+            radius: radiusMeters,
+            clickable: false,
+            fillColor: '#1E88E5',
+            fillOpacity: 0.14,
+            strokeColor: '#1E88E5',
+            strokeOpacity: 0.38,
+            strokeWeight: 1.5,
+            zIndex: 1,
+          });
+        } else {
+          userAccuracyCircleRef.current.setMap(mapRef.current);
+          userAccuracyCircleRef.current.setCenter({ lat: pos.lat, lng: pos.lng });
+          userAccuracyCircleRef.current.setRadius(radiusMeters);
+        }
+      }
+    },
+    []
+  );
+
+  const recenterToUser = useCallback((): Promise<boolean> => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
       onLocationError?.('Your browser does not support GPS geolocation.');
-      return;
+      return Promise.resolve(false);
     }
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const pos = {
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finishSuccess = (position: GeolocationPosition) => {
+        if (settled) return;
+        settled = true;
+        applyUserLocationToMap({
           lat: position.coords.latitude,
           lng: position.coords.longitude,
-        };
-        mapRef.current?.panTo(pos);
-        mapRef.current?.setZoom(18);
-      },
-      () => {
-        onLocationError?.('Could not get your current GPS location. Check browser location permissions.');
-      }
-    );
-  }, [onLocationError]);
+          accuracy: position.coords.accuracy,
+        });
+        resolve(true);
+      };
+
+      const finishError = (err: GeolocationPositionError) => {
+        if (settled) return;
+        settled = true;
+        if (err.code === 1) {
+          onLocationError?.(
+            'Location access is blocked. Allow Location for this site in your browser settings, then tap My GPS again.'
+          );
+        } else {
+          onLocationError?.(
+            'Could not lock onto your current GPS signal. Try stepping near a window and tapping My GPS again.'
+          );
+        }
+        resolve(false);
+      };
+
+      // 1. Request a fresh high-accuracy GPS fix (maximumAge: 0 bypasses stale cached coordinates!)
+      navigator.geolocation.getCurrentPosition(
+        finishSuccess,
+        (highAccErr) => {
+          // If user explicitly denied permission, report immediately
+          if (highAccErr.code === 1) {
+            finishError(highAccErr);
+            return;
+          }
+          // 2. Indoor fallback: if high-accuracy satellite lock timed out / unavailable, try Wi-Fi / cellular location
+          navigator.geolocation.getCurrentPosition(
+            finishSuccess,
+            finishError,
+            {
+              enableHighAccuracy: false,
+              maximumAge: 0,
+              timeout: 6000,
+            }
+          );
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 0,
+          timeout: 8000,
+        }
+      );
+    });
+  }, [applyUserLocationToMap, onLocationError]);
 
   const fitAllPins = useCallback(() => {
     if (markerData.length > 0) {
@@ -261,9 +363,15 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
       mapRef.current = null;
       currentGoogleMarkers.current.forEach((marker) => marker.setMap(null));
       currentGoogleMarkers.current = [];
+      userLocationMarkerRef.current?.setMap(null);
+      userLocationMarkerRef.current = null;
+      userAccuracyCircleRef.current?.setMap(null);
+      userAccuracyCircleRef.current = null;
     }
 
-    const defaultCenter = { lat: 40.7128, lng: -74.006 };
+    const defaultCenter = pendingUserCenterRef.current
+      ? { lat: pendingUserCenterRef.current.lat, lng: pendingUserCenterRef.current.lng }
+      : { lat: 40.7128, lng: -74.006 };
 
     try {
       const initialIsSat = mapViewRef.current === 'satellite';
@@ -286,6 +394,9 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
 
       infoWindowRef.current = new window.google.maps.InfoWindow();
       window.google.maps.event.trigger(mapRef.current, 'resize');
+      if (pendingUserCenterRef.current) {
+        applyUserLocationToMap(pendingUserCenterRef.current);
+      }
     } catch (error) {
       console.error('Error initializing map:', error);
       return;
@@ -294,18 +405,29 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
     if (focusOnMarkers && initialMarkers.length > 0) {
       hasAutoFittedRef.current = true;
       setTimeout(() => fitMapToMarkers(initialMarkers), 100);
-    } else if (!focusOnMarkers && navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          mapRef.current?.setCenter({
-            lat: position.coords.latitude,
-            lng: position.coords.longitude,
-          });
-        },
-        () => {
-          // Stay smoothly on default center without noisy popup
-        }
-      );
+    } else if (!focusOnMarkers && navigator.geolocation && !pendingUserCenterRef.current) {
+      // Only auto-center silently on mount if geolocation permission is ALREADY granted,
+      // so mobile Safari/Chrome never silently burns or denies location before the user taps "My GPS".
+      if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+        void navigator.permissions
+          .query({ name: 'geolocation' })
+          .then((status) => {
+            if (status.state === 'granted') {
+              navigator.geolocation.getCurrentPosition(
+                (position) => {
+                  applyUserLocationToMap({
+                    lat: position.coords.latitude,
+                    lng: position.coords.longitude,
+                    accuracy: position.coords.accuracy,
+                  });
+                },
+                () => {},
+                { enableHighAccuracy: true, maximumAge: 15000, timeout: 6000 }
+              );
+            }
+          })
+          .catch(() => {});
+      }
     }
 
     if (!focusOnMarkers) {
@@ -315,7 +437,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
         }
       });
     }
-  }, [addMarker, focusOnMarkers, initialMarkers, fitMapToMarkers]);
+  }, [addMarker, applyUserLocationToMap, focusOnMarkers, initialMarkers, fitMapToMarkers]);
 
   // Resize observer so Google Maps always paints cleanly on layout transitions
   useEffect(() => {
@@ -518,6 +640,10 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
       if (mapRef.current) {
         currentGoogleMarkers.current.forEach((marker) => marker.setMap(null));
         currentGoogleMarkers.current = [];
+        userLocationMarkerRef.current?.setMap(null);
+        userLocationMarkerRef.current = null;
+        userAccuracyCircleRef.current?.setMap(null);
+        userAccuracyCircleRef.current = null;
         mapRef.current = null;
       }
     };
