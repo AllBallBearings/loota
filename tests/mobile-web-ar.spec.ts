@@ -1630,4 +1630,356 @@ test.describe('Loota Mobile Web AR', () => {
 
     await context.close();
   });
+
+  test('/hunt/[huntId]/play rejects uncalibrated relative alpha, locks True North continuously when facing West, and renders distant loot labels at readable >=24% screen width', async ({
+    browser,
+  }) => {
+    const mockHuntId = '99999999-9999-4999-8999-999999999999';
+    const mockUserId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const baseLat = 35.6721;
+    const baseLng = -78.7517;
+    // Place distant pin 65 meters (~213 ft) straight West of player!
+    const pinWestLat = baseLat;
+    const pinWestLng = baseLng - 65 / 90497;
+
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 700 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+
+    await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 200, json: [] });
+        return;
+      }
+      await route.fulfill({ status: 201, json: { message: 'Registered', userId: mockUserId } });
+    });
+
+    await page.route(new RegExp(`/api/client/hunts/${mockHuntId}(\\?|$)`), async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: {
+          id: mockHuntId,
+          name: 'True North & Far Label Drop',
+          type: 'geolocation',
+          isCompleted: false,
+          winnerId: null,
+          creator: { id: 'host-tn', name: 'Host' },
+          participants: [],
+          pins: [
+            {
+              id: 'far-west-pin',
+              order: 0,
+              lat: pinWestLat,
+              lng: pinWestLng,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+          ],
+        },
+      });
+    });
+
+    await page.route(
+      new RegExp(`/api/client/hunts/${mockHuntId}/participants`),
+      async (route) => {
+        await route.fulfill({
+          status: 201,
+          json: { message: 'Joined', participationId: 'part-tn-1' },
+        });
+      }
+    );
+
+    await page.addInitScript(
+      ({ initLat, initLng }) => {
+        Object.defineProperty(navigator, 'geolocation', {
+          configurable: true,
+          value: {
+            watchPosition: (success: PositionCallback) => {
+              window.setTimeout(() => {
+                success({
+                  coords: {
+                    latitude: initLat,
+                    longitude: initLng,
+                    accuracy: 5,
+                    altitude: null,
+                    altitudeAccuracy: null,
+                    heading: null,
+                    speed: null,
+                    toJSON: () => ({}),
+                  },
+                  timestamp: Date.now(),
+                  toJSON: () => ({}),
+                } as GeolocationPosition);
+              }, 15);
+              return 1;
+            },
+            clearWatch: () => {},
+            getCurrentPosition: (success: PositionCallback) => {
+              window.setTimeout(() => {
+                success({
+                  coords: {
+                    latitude: initLat,
+                    longitude: initLng,
+                    accuracy: 5,
+                    altitude: null,
+                    altitudeAccuracy: null,
+                    heading: null,
+                    speed: null,
+                    toJSON: () => ({}),
+                  },
+                  timestamp: Date.now(),
+                  toJSON: () => ({}),
+                } as GeolocationPosition);
+              }, 15);
+            },
+          },
+        });
+
+        let threeScene: {
+          scene: { children: Array<{ children?: Array<{ name?: string; scale?: { x: number; y: number }; visible?: boolean }> }> };
+          camera: {
+            fov: number;
+            aspect: number;
+            position: { set: (x: number, y: number, z: number) => void };
+            rotation: { order: string; set: (x: number, y: number, z: number) => void };
+            updateMatrixWorld: (force?: boolean) => void;
+          };
+          renderer: {
+            toneMapping: number;
+            toneMappingExposure: number;
+            setSize: (w: number, h: number) => void;
+            setRenderTarget: (rt: unknown) => void;
+          };
+        } | null = null;
+
+        (window as unknown as Record<string, unknown>).__trueNorthDriver = {
+          // Emit a bogus relative deviceorientation (alpha=0, absolute=false) that previously
+          // tricked the app into thinking West (where the user started) was 0° North!
+          emitRelativeZeroEvent: () => {
+            const ev = new Event('deviceorientation') as Event & {
+              alpha: number;
+              beta: number;
+              gamma: number;
+              absolute: boolean;
+            };
+            ev.alpha = 0;
+            ev.beta = 85;
+            ev.gamma = 0;
+            ev.absolute = false;
+            window.dispatchEvent(ev);
+          },
+          // Emit real True-North compass saying phone is facing West (270°)
+          emitTrueWestCompass: () => {
+            const ev = new Event('deviceorientationabsolute') as Event & {
+              alpha: number;
+              beta: number;
+              gamma: number;
+              absolute: boolean;
+            };
+            // W3C alpha = 90° -> 360 - 90 = 270° (West)
+            ev.alpha = 90;
+            ev.beta = 85;
+            ev.gamma = 0;
+            ev.absolute = true;
+            window.dispatchEvent(ev);
+          },
+          getFarLabelScreenFraction: () => {
+            if (!threeScene) return 0;
+            const cam = threeScene.camera;
+            for (const obj of threeScene.scene.children) {
+              if (!obj.children) continue;
+              // Find the Sprite child (renderOrder 20) inside the loot bundle
+              const sprite = obj.children.find(
+                (c) =>
+                  (c as unknown as { isSprite?: boolean; visible?: boolean }).isSprite &&
+                  c.visible
+              );
+              if (sprite && sprite.scale) {
+                const dist = 65;
+                const vFovRad = (cam.fov * Math.PI) / 180;
+                const visW = 2 * dist * Math.tan(vFovRad * 0.5) * cam.aspect;
+                return sprite.scale.x / visW;
+              }
+            }
+            return 0;
+          },
+        };
+
+        type PipelineMod = {
+          name: string;
+          onAttach?: (args: { GLctx: WebGL2RenderingContext | null }) => void;
+          onStart?: (args: {
+            canvas: HTMLCanvasElement;
+            canvasWidth: number;
+            canvasHeight: number;
+          }) => void;
+          onUpdate?: () => void;
+          onRender?: () => void;
+          onDetach?: () => void;
+        };
+        let modules: PipelineMod[] = [];
+        let rafId = 0;
+
+        (window as unknown as Record<string, unknown>).XR8 = {
+          loadChunk: async () => {},
+          XrConfig: { device: () => ({ ANY: 'any', MOBILE: 'mobile' }) },
+          XrController: {
+            configure: () => {},
+            updateCameraProjectionMatrix: () => {},
+            recenter: () => {},
+            pipelineModule: () => ({ name: 'reality' }),
+          },
+          GlTextureRenderer: {
+            pipelineModule: () => ({ name: 'gltexturerenderer', onRender: () => {} }),
+          },
+          Threejs: {
+            xrScene: () => threeScene,
+            pipelineModule: () => ({
+              name: 'threejsrenderer',
+              onStart: ({
+                canvas,
+                canvasWidth,
+                canvasHeight,
+              }: {
+                canvas: HTMLCanvasElement;
+                canvasWidth: number;
+                canvasHeight: number;
+              }) => {
+                const THREE = (
+                  window as unknown as Record<
+                    string,
+                    Record<string, new (...args: unknown[]) => unknown>
+                  >
+                ).THREE;
+                const scene = new THREE.Scene() as NonNullable<typeof threeScene>['scene'];
+                const camera = new THREE.PerspectiveCamera(
+                  60,
+                  canvasWidth / canvasHeight,
+                  0.05,
+                  500
+                ) as NonNullable<typeof threeScene>['camera'];
+                camera.rotation.order = 'YXZ';
+                const renderer = {
+                  toneMapping: 0,
+                  toneMappingExposure: 1,
+                  setSize: (w: number, h: number) => {
+                    canvas.width = w;
+                    canvas.height = h;
+                  },
+                  setRenderTarget: () => {},
+                };
+                renderer.setSize(canvasWidth, canvasHeight);
+                threeScene = { scene, camera, renderer };
+              },
+            }),
+          },
+          clearCameraPipelineModules: () => {
+            modules = [];
+          },
+          addCameraPipelineModules: (next: PipelineMod[]) => {
+            modules.push(...next);
+          },
+          run: ({ canvas }: { canvas: HTMLCanvasElement }) => {
+            const fakeGl = {
+              SCISSOR_TEST: 0x0c11,
+              FRAMEBUFFER: 0x8d40,
+              COLOR_BUFFER_BIT: 0x4000,
+              isEnabled: () => false,
+              disable: () => {},
+              enable: () => {},
+              bindFramebuffer: () => {},
+              colorMask: () => {},
+              clearColor: () => {},
+              clear: () => {},
+            } as unknown as WebGL2RenderingContext;
+            modules.forEach((m) =>
+              m.onStart?.({ canvas, canvasWidth: canvas.width, canvasHeight: canvas.height })
+            );
+            modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
+            const loop = () => {
+              if (threeScene) {
+                // Camera looks straight down SLAM -Z (where the user started physically facing West!)
+                threeScene.camera.position.set(0, 1.6, 0);
+                threeScene.camera.rotation.set(0, 0, 0);
+                threeScene.camera.updateMatrixWorld(true);
+              }
+              modules.forEach((m) => m.onUpdate?.());
+              modules.forEach((m) => m.onRender?.());
+              rafId = window.requestAnimationFrame(loop);
+            };
+            rafId = window.requestAnimationFrame(loop);
+          },
+          stop: () => {
+            window.cancelAnimationFrame(rafId);
+            modules.forEach((m) => m.onDetach?.());
+            threeScene = null;
+          },
+        };
+      },
+      { initLat: baseLat, initLng: baseLng }
+    );
+
+    await page.goto(`/hunt/${mockHuntId}/play`);
+    await page.getByTestId('ar-join-name').fill('WestWalker');
+    await page.getByTestId('ar-join-phone').fill('5558889999');
+    await page.getByTestId('ar-join-live-btn').click();
+    await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+
+    // 1. Flood bogus relative alpha=0 events (must be completely ignored as non-True-North!)
+    await page.evaluate(() => {
+      const d = (window as unknown as Record<string, { emitRelativeZeroEvent: () => void }>)
+        .__trueNorthDriver;
+      for (let i = 0; i < 5; i++) d.emitRelativeZeroEvent();
+    });
+
+    // 2. Now emit real True-North compass saying the camera (SLAM -Z) is facing West (270°)!
+    await page.evaluate(() => {
+      const d = (window as unknown as Record<string, { emitTrueWestCompass: () => void }>)
+        .__trueNorthDriver;
+      d.emitTrueWestCompass();
+    });
+
+    // Because the user is facing West (SLAM -Z = West) and the pin is 65m West, the pin MUST
+    // lock directly in front of the camera (worldPos.x ~ 0, worldPos.z ~ -65) and its distant
+    // distance pill must be visible and occupy ~28% of the mobile viewport width (>= 100 CSS px)!
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const dbg = (
+              window as unknown as Record<
+                string,
+                {
+                  telemetry?: { yawOffsetDeg: number };
+                  anchors?: Array<{ pinId: string; worldPos: { x: number; z: number } }>;
+                }
+              >
+            ).__LOOTA_AR_DEBUG__;
+            const d = (
+              window as unknown as Record<string, { getFarLabelScreenFraction: () => number }>
+            ).__trueNorthDriver;
+            const pin = dbg?.anchors?.[0];
+            if (!pin || !dbg?.telemetry) return null;
+            return {
+              yawDeg: Math.round(dbg.telemetry.yawOffsetDeg) || 0,
+              pinX: Math.round(pin.worldPos.x) || 0,
+              pinZ: Math.round(pin.worldPos.z) || 0,
+              labelScreenWidthPct: Math.round(d.getFarLabelScreenFraction() * 100),
+            };
+          }),
+        { timeout: 4000 }
+      )
+      .toEqual({
+        yawDeg: -90,
+        pinX: 0,
+        pinZ: -65,
+        labelScreenWidthPct: 28,
+      });
+
+    await context.close();
+  });
 });

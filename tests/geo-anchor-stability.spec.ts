@@ -424,4 +424,94 @@ test.describe('GeoAnchorEngine & SensorHub Spatial Stability Under Continuous GP
     expect(pinAfterRealign.worldPos.x).toBeCloseTo(eastCamPos.x + expectedFromFresh.east, 1);
     expect(pinAfterRealign.worldPos.z).toBeCloseTo(eastCamPos.z - expectedFromFresh.north, 1);
   });
+
+  test('continuous compass fusion quickly corrects an initial West-labeled-as-North offset in <1s while standing still', () => {
+    const hub = new SensorHub();
+    const engine = new GeoAnchorEngine(makeGeoHunt());
+
+    const now = Date.now();
+    const camPos = new THREE.Vector3(0, 1.6, 0);
+    const camFwd = new THREE.Vector3(0, 0, -1); // User started session physically facing West (270°)
+
+    hub.injectVirtualGpsFix({
+      lat: BASE_ORIGIN.lat,
+      lng: BASE_ORIGIN.lng,
+      accuracy: 5,
+      timestamp: now,
+    });
+
+    // Scenario A: GPS arrives BEFORE first compass event -> pins spawn assuming 0° (West mislabeled as North!),
+    // then 200ms later true compass reading (270° = West) arrives -> must snap immediately!
+    let anchors = engine.update({
+      cameraPosition: camPos,
+      cameraForward: camFwd,
+      gpsFix: hub.getWeightedGpsFix(),
+      rawGpsFix: hub.getLatestRawGpsFix(),
+      headingDeg: null,
+      dtSec: 1 / 60,
+    });
+    // Before compass arrives, pin-near (12m True North) wrongly spawned straight ahead at (0, -12)
+    expect(anchors.find((a) => a.pinId === 'pin-near')!.worldPos.z).toBeCloseTo(-12, 0);
+
+    // First True-North compass reading arrives saying camera is actually facing West (270°)!
+    anchors = engine.update({
+      cameraPosition: camPos,
+      cameraForward: camFwd,
+      gpsFix: hub.getWeightedGpsFix(),
+      rawGpsFix: hub.getLatestRawGpsFix(),
+      headingDeg: 270,
+      headingAccuracyDeg: 15,
+      headingTimestamp: Date.now(),
+      dtSec: 1 / 60,
+    });
+    // True North pin immediately rotates to the user's RIGHT (+X = +12m, Z = 0) because user faces West!
+    const afterFirstCompass = anchors.find((a) => a.pinId === 'pin-near')!;
+    expect(afterFirstCompass.worldPos.x).toBeCloseTo(12, 0);
+    expect(afterFirstCompass.worldPos.z).toBeCloseTo(0, 0);
+
+    // Scenario B: Suppose initial compass reading was polluted/uncalibrated at 0° ("North"),
+    // and then continuous magnetometer settles to true 270° (West). Verify it converges in <= 1.2s
+    // while standing completely still!
+    const engine2 = new GeoAnchorEngine(makeGeoHunt());
+    engine2.update({
+      cameraPosition: camPos,
+      cameraForward: camFwd,
+      gpsFix: hub.getWeightedGpsFix(),
+      rawGpsFix: hub.getLatestRawGpsFix(),
+      headingDeg: 0, // Bad initial reading claiming West is North!
+      headingAccuracyDeg: 25,
+      headingTimestamp: Date.now(),
+      dtSec: 1 / 60,
+    });
+    expect(Math.round(engine2.getSlamToNorthYawDeg())).toBe(0);
+
+    // Stream 1.2 seconds (72 frames @ 60fps) of true West (270°) compass readings while user stands still
+    let settledAnchors = engine2.getAnchors();
+    for (let f = 0; f < 72; f++) {
+      settledAnchors = engine2.update({
+        cameraPosition: camPos,
+        cameraForward: camFwd,
+        gpsFix: hub.getWeightedGpsFix(),
+        rawGpsFix: hub.getLatestRawGpsFix(),
+        headingDeg: 270,
+        headingAccuracyDeg: 14,
+        headingTimestamp: Date.now(),
+        dtSec: 1 / 60,
+      });
+    }
+
+    // Yaw converged to -90° (270°) and pin-near (12m True North) moved cleanly to user's right (+X = 12, Z = 0)!
+    const yawErrDeg = Math.abs(
+      radiansToDegrees(
+        shortestAngleDeltaRad(
+          degreesToRadians(engine2.getSlamToNorthYawDeg()),
+          degreesToRadians(-90)
+        )
+      )
+    );
+    expect(yawErrDeg).toBeLessThan(8);
+    const settledNear = settledAnchors.find((a) => a.pinId === 'pin-near')!;
+    expect(settledNear.worldPos.x).toBeCloseTo(12, 0);
+    expect(Math.abs(settledNear.worldPos.z)).toBeLessThan(1.8);
+  });
 });

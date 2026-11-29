@@ -398,8 +398,8 @@ export function createFarDistanceLabelSprite(isEpic: boolean): {
   updateText: (text: string) => void;
 } {
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 192;
+  canvas.width = 640;
+  canvas.height = 256;
   const ctx = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -414,8 +414,8 @@ export function createFarDistanceLabelSprite(isEpic: boolean): {
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    const padX = 32;
-    const padY = 28;
+    const padX = 24;
+    const padY = 24;
     const pillW = canvas.width - padX * 2;
     const pillH = canvas.height - padY * 2;
     const radius = pillH / 2;
@@ -423,45 +423,46 @@ export function createFarDistanceLabelSprite(isEpic: boolean): {
 
     // Deep grounding shadow + high-contrast Deep Pine fill so the pill pops over bright glow & sky
     ctx.save();
-    ctx.shadowColor = 'rgba(10, 20, 14, 0.65)';
-    ctx.shadowBlur = 24;
+    ctx.shadowColor = 'rgba(10, 20, 14, 0.72)';
+    ctx.shadowBlur = 22;
     ctx.shadowOffsetY = 6;
     drawRoundedRect(ctx, padX, padY, pillW, pillH, radius);
-    ctx.fillStyle = 'rgba(22, 38, 29, 0.95)';
+    ctx.fillStyle = 'rgba(22, 38, 29, 0.96)';
     ctx.fill();
     ctx.restore();
 
-    // Crisp outer accent keyline matching Trailhead Arcade rarity
+    // Bold outer accent keyline matching Trailhead Arcade rarity
     drawRoundedRect(ctx, padX, padY, pillW, pillH, radius);
-    ctx.lineWidth = 7;
+    ctx.lineWidth = 10;
     ctx.strokeStyle = accentColor;
     ctx.stroke();
 
     // Subtle sunlit inner rim for tactile depth
-    drawRoundedRect(ctx, padX + 5, padY + 5, pillW - 10, pillH - 10, radius - 5);
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(255, 253, 248, 0.22)';
+    drawRoundedRect(ctx, padX + 7, padY + 7, pillW - 14, pillH - 14, radius - 7);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(255, 253, 248, 0.25)';
     ctx.stroke();
 
     // Vibrant loot accent dot on left
     ctx.beginPath();
-    ctx.arc(padX + 54, canvas.height / 2, 16, 0, Math.PI * 2);
+    ctx.arc(padX + 66, canvas.height / 2, 22, 0, Math.PI * 2);
     ctx.fillStyle = accentColor;
     ctx.fill();
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 5;
     ctx.strokeStyle = DESIGN_TOKENS.colors.surface;
     ctx.stroke();
 
-    // High-contrast crisp monospace distance readout
+    // Large, unmistakable monospace distance readout (auto-shrinks slightly only if > 7 chars)
+    const fontSize = text.length > 7 ? 80 : 94;
     ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
     ctx.shadowBlur = 6;
-    ctx.shadowOffsetY = 2;
+    ctx.shadowOffsetY = 3;
     ctx.fillStyle = DESIGN_TOKENS.colors.surface;
-    ctx.font = '800 62px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
+    ctx.font = `900 ${fontSize}px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, canvas.width / 2 + 24, canvas.height / 2 + 2);
+    ctx.fillText(text, canvas.width / 2 + 28, canvas.height / 2 + 3);
     ctx.restore();
 
     tex.needsUpdate = true;
