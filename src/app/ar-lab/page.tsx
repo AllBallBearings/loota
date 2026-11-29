@@ -187,7 +187,7 @@ export default function ARLabPage() {
   }, [scenario, geoOrigin]);
 
   const handleLaunchLab = async (mode: ARTrackingMode) => {
-    await audioRef.current?.unlock();
+    void audioRef.current?.unlock();
     if (mode !== 'simulator') {
       await sensorHubRef.current?.requestPermissions();
       const fix = sensorHubRef.current?.getWeightedGpsFix();
@@ -364,6 +364,7 @@ export default function ARLabPage() {
 
       <TrailheadARHud
         huntName={scenario === 'proximity-ring' ? 'AR Lab · Proximity' : 'AR Lab · GPS Lock'}
+        huntType={activeHunt.type === 'proximity' ? 'proximity' : 'geolocation'}
         collectedCount={collectedIds.size}
         remainingCount={Math.max(0, activeHunt.pins.length - collectedIds.size)}
         bounceScore={bounceScore}

@@ -19,6 +19,7 @@ import type {
 
 interface TrailheadARHudProps {
   huntName: string;
+  huntType?: 'geolocation' | 'proximity';
   collectedCount: number;
   remainingCount: number;
   bounceScore: boolean;
@@ -62,6 +63,7 @@ function formatSignedDegrees(deg: number): string {
 
 export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
   huntName,
+  huntType = 'geolocation',
   collectedCount,
   remainingCount,
   bounceScore,
@@ -332,7 +334,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               </button>
             </div>
 
-            {telemetry?.gpsFix && (
+            {telemetry?.gpsFix ? (
               <div
                 style={{
                   fontSize: 10.5,
@@ -355,7 +357,37 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                     ? 'North Locked'
                     : 'Compass'}
               </div>
-            )}
+            ) : huntType === 'geolocation' && activeMode !== 'simulator' ? (
+              <button
+                type="button"
+                onClick={() => void handleSyncMap()}
+                disabled={realigning}
+                style={{
+                  fontSize: 10.5,
+                  fontFamily: 'var(--font-jetbrains-mono, monospace)',
+                  fontWeight: 800,
+                  background:
+                    telemetry?.gpsStatus === 'denied'
+                      ? DESIGN_TOKENS.colors.dangerSoft
+                      : DESIGN_TOKENS.colors.goldSoft,
+                  color:
+                    telemetry?.gpsStatus === 'denied'
+                      ? DESIGN_TOKENS.colors.dangerDark
+                      : DESIGN_TOKENS.colors.ink,
+                  border: `1.5px solid ${DESIGN_TOKENS.colors.ink}`,
+                  borderRadius: 999,
+                  padding: '3px 9px',
+                  cursor: 'pointer',
+                }}
+                data-testid="ar-gps-status-chip"
+              >
+                {telemetry?.gpsStatus === 'denied'
+                  ? 'GPS Blocked · Tap to Enable'
+                  : realigning
+                    ? 'Acquiring GPS…'
+                    : 'Acquiring GPS · Tap to Retry'}
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -435,17 +467,52 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               </div>
             ) : (
               <div className="ar-compass-wrap" data-testid="ar-compass">
-                <div className="ar-distance-badge">
-                  <Icons.Adventure size={14} weight="fill" color={DESIGN_TOKENS.colors.sky} />
-                  <span>
-                    {telemetry?.nearestDistanceMeters !== null &&
-                    telemetry?.nearestDistanceMeters !== undefined
-                      ? `${AR_GAMEPLAY_CONFIG.copy.nearestLootLabel}: ${formatDistanceFeet(
-                          telemetry.nearestDistanceMeters
-                        )}`
-                      : 'Scanning for loot…'}
-                  </span>
-                </div>
+                {huntType === 'geolocation' &&
+                activeMode !== 'simulator' &&
+                !telemetry?.gpsFix &&
+                (telemetry?.gpsStatus === 'denied' ||
+                  telemetry?.gpsStatus === 'timeout' ||
+                  telemetry?.gpsStatus === 'unavailable') ? (
+                  <button
+                    type="button"
+                    className="ar-distance-badge"
+                    style={{
+                      cursor: 'pointer',
+                      background:
+                        telemetry.gpsStatus === 'denied'
+                          ? DESIGN_TOKENS.colors.goldSoft
+                          : DESIGN_TOKENS.colors.surface,
+                    }}
+                    onClick={() => void handleSyncMap()}
+                    disabled={realigning}
+                    data-testid="ar-enable-gps-btn"
+                  >
+                    <Icons.Locate size={14} weight="fill" color={DESIGN_TOKENS.colors.blaze} />
+                    <span>
+                      {realigning
+                        ? 'Requesting Location…'
+                        : telemetry.gpsStatus === 'denied'
+                          ? 'Tap to Enable Location'
+                          : 'Weak Indoor GPS · Tap to Retry'}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="ar-distance-badge">
+                    <Icons.Adventure size={14} weight="fill" color={DESIGN_TOKENS.colors.sky} />
+                    <span>
+                      {telemetry?.nearestDistanceMeters !== null &&
+                      telemetry?.nearestDistanceMeters !== undefined
+                        ? `${AR_GAMEPLAY_CONFIG.copy.nearestLootLabel}: ${formatDistanceFeet(
+                            telemetry.nearestDistanceMeters
+                          )}`
+                        : huntType === 'geolocation' &&
+                            activeMode !== 'simulator' &&
+                            !telemetry?.gpsFix
+                          ? 'Locking onto GPS…'
+                          : 'Scanning for loot…'}
+                    </span>
+                  </div>
+                )}
 
                 <div className="ar-compass-3d-stage">
                   <div className="ar-compass-disc">

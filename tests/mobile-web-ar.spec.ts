@@ -867,13 +867,14 @@ test.describe('Loota Mobile Web AR', () => {
     await expect(page.getByTestId('ar-align-deg-readout')).toHaveText('0°');
 
     // 3. Tap "Re-Sync GPS & Map" with a fresh GPS fix (player actually at 2m North, facing North)
-    await page.evaluate(() => {
+    const callsBeforeRealign = await page.evaluate(() => {
       const driver = (
         window as unknown as Record<string, Record<string, (...args: unknown[]) => unknown>>
       ).__geoWalkDriver;
       driver.setCameraPose(0, -5, 0);
       driver.emitCompassHeading(0, false);
       driver.setFreshGpsOverrideMeters(0, 2, 3.5);
+      return driver.getFreshFixCalls() as number;
     });
     await page.waitForTimeout(120);
 
@@ -883,7 +884,7 @@ test.describe('Loota Mobile Web AR', () => {
     await expect
       .poll(
         async () =>
-          page.evaluate(() => {
+          page.evaluate((before) => {
             const driver = (
               window as unknown as Record<string, Record<string, () => number>>
             ).__geoWalkDriver;
@@ -895,15 +896,15 @@ test.describe('Loota Mobile Web AR', () => {
             ).__LOOTA_AR_DEBUG__;
             const near = dbg.anchors.find((a) => a.pinId === 'geo-pin-near')!.worldPos;
             return {
-              freshCalls: driver.getFreshFixCalls(),
+              freshCallsDelta: driver.getFreshFixCalls() - before,
               nearZ: Math.round(near.z),
               token: (window as unknown as Record<string, string>).__noReloadToken,
             };
-          }),
+          }, callsBeforeRealign),
         { timeout: 5000 }
       )
       .toEqual({
-        freshCalls: 1,
+        freshCallsDelta: 1,
         nearZ: -15,
         token: 'still-same-session',
       });
@@ -1230,6 +1231,402 @@ test.describe('Loota Mobile Web AR', () => {
         { timeout: 5000 }
       )
       .toEqual({ runCount: 3, stopCount: 2 });
+
+    await context.close();
+  });
+
+  test('/hunt/[huntId]/play requests geolocation synchronously inside iOS Safari user gesture, falls back to indoor Wi-Fi location on high-accuracy timeout, and recovers from blocked GPS via HUD button', async ({
+    browser,
+  }) => {
+    const mockHuntId = 'e19fcaed-2287-4ff9-b8ab-e2b6a6f06b3a';
+    const mockUserId = '88888888-8888-4888-8888-888888888888';
+
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 700 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+
+    await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 200, json: [] });
+        return;
+      }
+      await route.fulfill({ status: 201, json: { message: 'Registered', userId: mockUserId } });
+    });
+
+    await page.route(new RegExp(`/api/client/hunts/${mockHuntId}(\\?|$)`), async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: {
+          id: mockHuntId,
+          name: 'Home Test',
+          type: 'geolocation',
+          proximityRadiusFt: null,
+          isCompleted: false,
+          winnerId: null,
+          creator: { id: 'host-home', name: 'Host' },
+          participants: [],
+          pins: [
+            {
+              id: '5a81d1aa-8de8-417a-bd62-427b1290e583',
+              order: 0,
+              lat: 35.67205732053008,
+              lng: -78.7517986815747,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+            {
+              id: 'd3a394f3-b93c-4bdb-8f2e-c0b9f99b3392',
+              order: 1,
+              lat: 35.67207093890904,
+              lng: -78.75178325887286,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+            {
+              id: 'c124e515-a6ed-4a9e-aff2-3e1160b50715',
+              order: 2,
+              lat: 35.67206004420605,
+              lng: -78.75175844843947,
+              objectType: 'giftCard',
+              collectedByUserId: null,
+            },
+            {
+              id: '7ed3da2c-325b-401d-9879-96db13710615',
+              order: 3,
+              lat: 35.67205132844256,
+              lng: -78.75174704905116,
+              objectType: 'giftCard',
+              collectedByUserId: null,
+            },
+            {
+              id: 'c2aab069-2369-4598-821f-5353c2b76bf2',
+              order: 4,
+              lat: 35.6721390307691,
+              lng: -78.75173564966285,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+          ],
+        },
+      });
+    });
+
+    await page.route(
+      new RegExp(`/api/client/hunts/${mockHuntId}/participants`),
+      async (route) => {
+        await route.fulfill({
+          status: 201,
+          json: { message: 'Joined', participationId: 'part-home-1' },
+        });
+      }
+    );
+
+    // Faithful iOS Safari permission model:
+    //  1. Geolocation called BEFORE any user click is blocked (code 1).
+    //  2. Calling DeviceOrientationEvent.requestPermission() consumes transient user gesture
+    //     on its async resolution — so if Geolocation is called AFTER awaiting orientation
+    //     permission, iOS Safari blocks Geolocation!
+    //  3. Indoors: enableHighAccuracy:true times out (code 3), while enableHighAccuracy:false
+    //     succeeds with a Wi-Fi/cell fix!
+    await page.addInitScript(() => {
+      let inSyncUserTap = false;
+      let blockGpsTemporarily = true; // Start blocked on initial tap to test HUD recovery button too!
+      const callLog: Array<{ api: string; inSyncUserTap: boolean; highAccuracy?: boolean }> = [];
+
+      window.addEventListener(
+        'click',
+        () => {
+          inSyncUserTap = true;
+          // Transient user activation lasts for the current click event dispatch turn
+          // (and expires before any async network/timer callback resolves)
+          window.setTimeout(() => {
+            inSyncUserTap = false;
+          }, 0);
+        },
+        true
+      );
+
+      // Simulate iOS 13+ DeviceOrientationEvent & DeviceMotionEvent async permission dialogs
+      const doe = window.DeviceOrientationEvent as unknown as Record<string, unknown>;
+      if (doe) {
+        doe.requestPermission = () => {
+          callLog.push({ api: 'DeviceOrientation.requestPermission', inSyncUserTap });
+          return new Promise<'granted' | 'denied'>((resolve) => {
+            window.setTimeout(() => resolve(inSyncUserTap ? 'granted' : 'denied'), 25);
+          });
+        };
+      }
+      const dme = window.DeviceMotionEvent as unknown as Record<string, unknown>;
+      if (dme) {
+        dme.requestPermission = () => {
+          callLog.push({ api: 'DeviceMotion.requestPermission', inSyncUserTap });
+          return new Promise<'granted' | 'denied'>((resolve) => {
+            window.setTimeout(() => resolve('granted'), 25);
+          });
+        };
+      }
+
+      const makeGeoError = (code: number, message: string): GeolocationPositionError =>
+        ({
+          code,
+          message,
+          PERMISSION_DENIED: 1,
+          POSITION_UNAVAILABLE: 2,
+          TIMEOUT: 3,
+        }) as GeolocationPositionError;
+
+      const makeIndoorWifiPos = (): GeolocationPosition =>
+        ({
+          coords: {
+            latitude: 35.672,
+            longitude: -78.7518,
+            accuracy: 28,
+            altitude: null,
+            altitudeAccuracy: null,
+            heading: null,
+            speed: null,
+            toJSON: () => ({}),
+          },
+          timestamp: Date.now(),
+          toJSON: () => ({}),
+        }) as GeolocationPosition;
+
+      let gpsGrantedOnce = false;
+      let nextWatchId = 1;
+
+      Object.defineProperty(navigator, 'geolocation', {
+        configurable: true,
+        value: {
+          watchPosition: (
+            _success: PositionCallback,
+            error?: PositionErrorCallback,
+            options?: PositionOptions
+          ) => {
+            const id = nextWatchId++;
+            const allowed = (inSyncUserTap || gpsGrantedOnce) && !blockGpsTemporarily;
+            callLog.push({
+              api: 'geolocation.watchPosition',
+              inSyncUserTap,
+              highAccuracy: Boolean(options?.enableHighAccuracy),
+            });
+            if (!allowed) {
+              window.setTimeout(() => error?.(makeGeoError(1, 'User denied Geolocation')), 15);
+              return id;
+            }
+            gpsGrantedOnce = true;
+            // Indoors: high-accuracy satellite lock times out!
+            window.setTimeout(() => error?.(makeGeoError(3, 'Indoor GPS timeout')), 30);
+            return id;
+          },
+          clearWatch: () => {},
+          getCurrentPosition: (
+            success: PositionCallback,
+            error?: PositionErrorCallback,
+            options?: PositionOptions
+          ) => {
+            const highAcc = Boolean(options?.enableHighAccuracy);
+            const allowed = (inSyncUserTap || gpsGrantedOnce) && !blockGpsTemporarily;
+            callLog.push({
+              api: 'geolocation.getCurrentPosition',
+              inSyncUserTap,
+              highAccuracy: highAcc,
+            });
+            if (!allowed) {
+              window.setTimeout(() => error?.(makeGeoError(1, 'User denied Geolocation')), 15);
+              return;
+            }
+            gpsGrantedOnce = true;
+            if (highAcc) {
+              // Indoors: high-accuracy satellite lock times out -> SensorHub must fall back to coarse Wi-Fi!
+              window.setTimeout(() => error?.(makeGeoError(3, 'Indoor GPS timeout')), 25);
+            } else {
+              window.setTimeout(() => success(makeIndoorWifiPos()), 20);
+            }
+          },
+        },
+      });
+
+      (window as unknown as Record<string, unknown>).__iosGeoTest = {
+        getCallLog: () => callLog,
+        allowUserToGrantGpsOnNextTap: () => {
+          blockGpsTemporarily = false;
+        },
+      };
+
+      // Minimal XR8 stub
+      type PipelineMod = {
+        name: string;
+        onAttach?: (args: { GLctx: WebGL2RenderingContext | null }) => void;
+        onStart?: (args: {
+          canvas: HTMLCanvasElement;
+          canvasWidth: number;
+          canvasHeight: number;
+        }) => void;
+        onUpdate?: () => void;
+        onRender?: () => void;
+        onDetach?: () => void;
+      };
+      let modules: PipelineMod[] = [];
+      let rafId = 0;
+      let threeScene: {
+        scene: unknown;
+        camera: unknown;
+        renderer: {
+          toneMapping: number;
+          toneMappingExposure: number;
+          setSize: (w: number, h: number) => void;
+          setRenderTarget: (rt: unknown) => void;
+        };
+      } | null = null;
+
+      (window as unknown as Record<string, unknown>).XR8 = {
+        loadChunk: async () => {},
+        XrConfig: { device: () => ({ ANY: 'any', MOBILE: 'mobile' }) },
+        XrController: {
+          configure: () => {},
+          updateCameraProjectionMatrix: () => {},
+          recenter: () => {},
+          pipelineModule: () => ({ name: 'reality' }),
+        },
+        GlTextureRenderer: {
+          pipelineModule: () => ({ name: 'gltexturerenderer', onRender: () => {} }),
+        },
+        Threejs: {
+          xrScene: () => threeScene,
+          pipelineModule: () => ({
+            name: 'threejsrenderer',
+            onStart: ({
+              canvas,
+              canvasWidth,
+              canvasHeight,
+            }: {
+              canvas: HTMLCanvasElement;
+              canvasWidth: number;
+              canvasHeight: number;
+            }) => {
+              const THREE = (
+                window as unknown as Record<
+                  string,
+                  Record<string, new (...args: unknown[]) => unknown>
+                >
+              ).THREE;
+              const scene = new THREE.Scene();
+              const camera = new THREE.PerspectiveCamera(60, canvasWidth / canvasHeight, 0.05, 500);
+              const renderer = {
+                toneMapping: 0,
+                toneMappingExposure: 1,
+                setSize: (w: number, h: number) => {
+                  canvas.width = w;
+                  canvas.height = h;
+                },
+                setRenderTarget: () => {},
+              };
+              renderer.setSize(canvasWidth, canvasHeight);
+              threeScene = { scene, camera, renderer };
+            },
+          }),
+        },
+        clearCameraPipelineModules: () => {
+          modules = [];
+        },
+        addCameraPipelineModules: (next: PipelineMod[]) => {
+          modules.push(...next);
+        },
+        run: ({ canvas }: { canvas: HTMLCanvasElement }) => {
+          const fakeGl = {
+            SCISSOR_TEST: 0x0c11,
+            FRAMEBUFFER: 0x8d40,
+            COLOR_BUFFER_BIT: 0x4000,
+            isEnabled: () => false,
+            disable: () => {},
+            enable: () => {},
+            bindFramebuffer: () => {},
+            colorMask: () => {},
+            clearColor: () => {},
+            clear: () => {},
+          } as unknown as WebGL2RenderingContext;
+          modules.forEach((m) =>
+            m.onStart?.({ canvas, canvasWidth: canvas.width, canvasHeight: canvas.height })
+          );
+          modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
+          const loop = () => {
+            modules.forEach((m) => m.onUpdate?.());
+            modules.forEach((m) => m.onRender?.());
+            rafId = window.requestAnimationFrame(loop);
+          };
+          rafId = window.requestAnimationFrame(loop);
+        },
+        stop: () => {
+          window.cancelAnimationFrame(rafId);
+          modules.forEach((m) => m.onDetach?.());
+          threeScene = null;
+        },
+      };
+    });
+
+    await page.goto(`/hunt/${mockHuntId}/play`);
+    await expect(page.getByTestId('ar-join-screen')).toBeVisible();
+
+    // 1. Verify NO non-gesture geolocation calls fired during page load before user tapped Join!
+    const preTapCalls = await page.evaluate(() => {
+      const h = (window as unknown as Record<string, { getCallLog: () => unknown[] }>)
+        .__iosGeoTest;
+      return h.getCallLog();
+    });
+    expect(preTapCalls).toEqual([]);
+
+    // 2. Tap Join while GPS is initially blocked -> verify ALL permission calls ran synchronously inside the user gesture!
+    await page.getByTestId('ar-join-name').fill('IndoorTester');
+    await page.getByTestId('ar-join-phone').fill('5554447777');
+    await page.getByTestId('ar-join-live-btn').click();
+    await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+
+    const postJoinCalls = await page.evaluate(() => {
+      const h = (
+        window as unknown as Record<
+          string,
+          { getCallLog: () => Array<{ api: string; inSyncUserTap: boolean }> }
+        >
+      ).__iosGeoTest;
+      return h.getCallLog();
+    });
+    expect(
+      postJoinCalls
+        .slice(0, 4)
+        .every((c) => c.inSyncUserTap === true)
+    ).toBe(true);
+
+    // 3. Instead of hanging silently on "Scanning for loot…", HUD surfaces "Tap to Enable Location"!
+    const enableBtn = page.getByTestId('ar-enable-gps-btn');
+    await expect(enableBtn).toBeVisible({ timeout: 4000 });
+    await expect(enableBtn).toContainText('Tap to Enable Location');
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS Blocked');
+
+    // 4. User enables Location and taps the on-screen "Tap to Enable Location" pill (indoors: high-accuracy times out -> coarse Wi-Fi succeeds!)
+    await page.evaluate(() => {
+      const h = (
+        window as unknown as Record<string, { allowUserToGrantGpsOnNextTap: () => void }>
+      ).__iosGeoTest;
+      h.allowUserToGrantGpsOnNextTap();
+    });
+    await enableBtn.click();
+
+    // 5. All 5 Home Test pins spawn, GPS ±28m appears, and nearby Gold Coin locks into Hold to Summon!
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS ±28m', {
+      timeout: 5000,
+    });
+    await expect(page.getByTestId('ar-summon-button')).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId('ar-focus-badge')).toContainText('Gold Coin');
+    const anchorCount = await page.evaluate(() => {
+      const dbg = (window as unknown as Record<string, { anchors?: unknown[] }>)
+        .__LOOTA_AR_DEBUG__;
+      return dbg?.anchors?.length ?? 0;
+    });
+    expect(anchorCount).toBe(5);
 
     await context.close();
   });

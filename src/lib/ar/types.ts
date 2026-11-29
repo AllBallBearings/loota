@@ -12,6 +12,14 @@ export type ARTrackingStatus =
 
 export type LootObjectType = 'coin' | 'giftCard' | 'dollarSign';
 
+export type GpsStatus =
+  | 'idle'
+  | 'requesting'
+  | 'active'
+  | 'denied'
+  | 'unavailable'
+  | 'timeout';
+
 export interface GpsFix {
   lat: number;
   lng: number;
@@ -60,6 +68,8 @@ export interface ARTelemetry {
   statusDetail: string;
   fps: number;
   gpsFix: GpsFix | null;
+  gpsStatus?: GpsStatus;
+  gpsError?: string | null;
   headingDeg: number | null;
   yawOffsetDeg: number;
   walkCalibrated: boolean;

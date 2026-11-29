@@ -210,11 +210,6 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           );
         }
 
-        // Start warming up GPS silently for geolocation hunts while user reads Join card
-        if (data.type === 'geolocation' && requestedModeParam !== 'simulator') {
-          sensorHubRef.current?.startGpsWatch();
-        }
-
         const allCollected =
           data.pins.length > 0 && data.pins.every((p) => Boolean(p.collectedByUserId));
         setStage((current) => {
@@ -300,8 +295,9 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
 
     setJoining(true);
     try {
-      // 1. Unlock Web Audio + request iOS Safari motion/orientation/GPS permissions inside this user tap!
-      await audioRef.current?.unlock();
+      // 1. Unlock Web Audio + trigger Geolocation & iOS Safari Motion/Orientation permissions
+      // SYNCHRONOUSLY in the same user-tap turn before any await!
+      void audioRef.current?.unlock();
       if (launchMode !== 'simulator') {
         await sensorHubRef.current?.requestPermissions();
       }
@@ -900,6 +896,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
 
       <TrailheadARHud
         huntName={hunt.name || 'Loota Hunt'}
+        huntType={hunt.type === 'proximity' ? 'proximity' : 'geolocation'}
         collectedCount={Math.max(myCollectedCount, totalCollectedCount)}
         remainingCount={remainingCount}
         bounceScore={bounceScore}
@@ -929,12 +926,24 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         onRecenter={async () => {
           if (alignmentRef.current) {
             const res = await alignmentRef.current.realignToMap();
-            pushToast(
-              res.accuracyMeters !== null
-                ? `Re-aligned to map (GPS ±${res.accuracyMeters}m)`
-                : 'Map alignment refreshed!',
-              'ok'
-            );
+            if (res.accuracyMeters !== null) {
+              pushToast(`Re-aligned to map (GPS ±${res.accuracyMeters}m)`, 'ok');
+            } else if (
+              hunt.type === 'geolocation' &&
+              sensorHubRef.current?.getGpsStatus() === 'denied'
+            ) {
+              pushToast(
+                'Location is blocked — enable Location for Safari/Chrome in Settings.',
+                'danger'
+              );
+            } else {
+              pushToast(
+                hunt.type === 'geolocation'
+                  ? 'Still waiting for GPS signal — try stepping near a window.'
+                  : 'Map alignment refreshed!',
+                'info'
+              );
+            }
           } else {
             setRecenterNonce((n) => n + 1);
             pushToast('Map alignment refreshed!', 'info');
