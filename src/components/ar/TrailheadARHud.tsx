@@ -79,6 +79,9 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
   const isFocused = Boolean(telemetry?.focusedPinId);
 
   const compassDeg = telemetry ? (telemetry.nearestBearingRad * 180) / Math.PI : 0;
+  const yaw = telemetry?.cameraYawRad ?? 0;
+  const rightX = Math.cos(yaw);
+  const rightZ = Math.sin(yaw);
   const ringCircumference = 2 * Math.PI * 58;
   const summonDashOffset =
     ringCircumference * (1 - (telemetry?.summonProgress ?? 0));
@@ -126,11 +129,9 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                 .map((a) => {
                   const dx = a.worldPos.x - telemetry.cameraPosition.x;
                   const dz = a.worldPos.z - telemetry.cameraPosition.z;
-                  const maxRange = 25;
-                  const nx = Math.max(-1, Math.min(1, dx / maxRange));
-                  const ny = Math.max(-1, Math.min(1, dz / maxRange));
-                  const cx = 50 + nx * 42;
-                  const cy = 50 + ny * 42;
+                  const scale = 42 / Math.max(25, Math.hypot(dx, dz));
+                  const cx = 50 + (dx * rightX + dz * rightZ) * scale;
+                  const cy = 50 + (dz * rightX - dx * rightZ) * scale;
                   const fill =
                     a.objectType === 'giftCard'
                       ? DESIGN_TOKENS.colors.epicBright
@@ -138,6 +139,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   return (
                     <circle
                       key={a.pinId}
+                      data-pin-id={a.pinId}
                       cx={cx}
                       cy={cy}
                       r={a.pinId === telemetry.focusedPinId ? 5.5 : 4.2}
@@ -164,6 +166,11 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
 
       {/* Main HUD Overlay */}
       <div id="loota-ar-hud-overlay" className="ar-hud">
+        {telemetry && telemetry.status !== 'tracking' && (
+          <div className="ar-tracking-hint" role="status" data-testid="ar-tracking-hint">
+            {telemetry.statusDetail}
+          </div>
+        )}
         {/* TOP ROW */}
         <div className="ar-hud-top">
           {/* Loot Progress Card (matches loota-mobile top-left card) */}
@@ -251,7 +258,11 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               </button>
             </div>
 
-            {telemetry?.gpsFix && (
+            {telemetry?.manualNorth && telemetry.status === 'tracking' ? (
+              <span className="ar-pill-btn ar-pill-btn--warn" style={{ cursor: 'default' }}>
+                Face north and tap Align
+              </span>
+            ) : telemetry?.gpsFix && (
               <div
                 style={{
                   fontSize: 10.5,
@@ -265,7 +276,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                 }}
               >
                 GPS ±{Math.round(telemetry.gpsFix.accuracy)}m ·{' '}
-                {telemetry.walkCalibrated ? 'North Locked' : 'Compass'}
+                {telemetry.walkCalibrated ? 'North Locked' : activeMode === 'simulator' ? 'Sim' : 'Compass'}
               </div>
             )}
           </div>

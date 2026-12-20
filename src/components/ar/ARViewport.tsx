@@ -13,11 +13,12 @@ import { GeoAnchorEngine } from '@/lib/ar/geoAnchorEngine';
 import {
   createDebugHorizonRing,
   createLootEntityBundle,
+  disposeLootResources,
   setupLootLighting,
   type LootEntityBundle,
 } from '@/lib/ar/lootModels';
-import { formatDistanceFeet, lerpAngleRad } from '@/lib/ar/geoMath';
-import type { SensorHub } from '@/lib/ar/sensorHub';
+import { formatDistanceFeet, shortestAngleDeltaRad, degreesToRadians, radiansToDegrees } from '@/lib/ar/geoMath';
+import { SensorHub } from '@/lib/ar/sensorHub';
 import { EighthWallProvider } from '@/lib/ar/providers/eighthWallProvider';
 import { SensorFusionProvider } from '@/lib/ar/providers/sensorFusionProvider';
 import { SimulatorProvider } from '@/lib/ar/providers/simulatorProvider';
@@ -51,6 +52,7 @@ interface ActiveEntityRecord {
   pinId: string;
   bundle: LootEntityBundle;
   basePos: THREE.Vector3;
+  restingYaw: number;
   summonStartPos: THREE.Vector3 | null;
   summonInitialDist: number;
   summonProgress: number;
@@ -101,7 +103,11 @@ export const ARViewport: React.FC<ARViewportProps> = ({
 
   const engineRef = useRef<GeoAnchorEngine | null>(null);
   const providerRef = useRef<ARTrackingProvider | null>(null);
-  const lastCameraPosRef = useRef(new THREE.Vector3(0, 1.6, 0));
+  const recenterRef = useRef<(() => void) | null>(null);
+  const coinStyleRef = useRef(coinStyle);
+  useEffect(() => {
+    coinStyleRef.current = coinStyle;
+  }, [coinStyle]);
   const pinsRef = useRef(hunt.pins);
   useEffect(() => {
     pinsRef.current = hunt.pins;
@@ -116,12 +122,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
   // Handle manual recenter trigger
   useEffect(() => {
     if (recenterNonce === 0) return;
-    providerRef.current?.recenter();
-    engineRef.current?.recenter(
-      lastCameraPosRef.current,
-      sensorHub.getSmoothedHeadingDeg()
-    );
-  }, [recenterNonce, sensorHub]);
+    recenterRef.current?.();
+  }, [recenterNonce]);
 
   // Main AR provider + Three.js scene lifecycle
   useEffect(() => {
@@ -151,7 +153,17 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     }
 
     const entities = new Map<string, ActiveEntityRecord>();
-    const localCollected = new Set<string>(externalCollectedRef.current);
+    const templates = new Map<string, THREE.Group>();
+    let disposeLighting: (() => void) | undefined;
+    const simulatorSensors = new SensorHub();
+    let renderedStyle = coinStyleRef.current;
+    let aligned = false;
+    let stableSeconds = 0;
+    let headingSin = 0;
+    let headingCos = 0;
+    let lastHeadingTime = 0;
+    let cameraYawRad = 0;
+    const lastWalkUp = new Map<string, number>();
     let horizonRing: THREE.Mesh | null = null;
     let sceneRef: THREE.Scene | null = null;
 
@@ -171,8 +183,9 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     let lastTelemetryPush = 0;
 
     const camForward = new THREE.Vector3();
-    const camRight = new THREE.Vector3();
+
     const projected = new THREE.Vector3();
+    const distantPosition = new THREE.Vector3();
     const toEntity = new THREE.Vector3();
 
     const createProvider = (mode: ARTrackingMode): ARTrackingProvider => {
@@ -182,7 +195,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         case 'webxr':
           return new WebXRProvider();
         case 'simulator':
-          return new SimulatorProvider(sensorHub, simOrigin);
+          return new SimulatorProvider(simulatorSensors, simOrigin);
         case 'sensor-fusion':
         default:
           return new SensorFusionProvider(sensorHub);
@@ -193,13 +206,34 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       const rec = entities.get(pinId);
       if (rec && sceneRef) {
         sceneRef.remove(rec.bundle.root);
+        // The cloned visual shares GPU resources with its template.
+        rec.bundle.visual.removeFromParent();
+        disposeLootResources(rec.bundle.root);
       }
       entities.delete(pinId);
     };
 
+    const resetFocus = () => {
+      if (focusedPinId) onFocusChangeRef.current?.(null);
+      focusedPinId = null;
+      summoningPinId = null;
+      isSummoningRef.current = false;
+    };
+
+    recenterRef.current = () => {
+      resetFocus();
+      providerRef.current?.recenter();
+      engine.recenter();
+      for (const id of entities.keys()) removeEntity(id);
+      aligned = false;
+      stableSeconds = 0;
+      headingSin = headingCos = lastHeadingTime = 0;
+      smoothedBearingRad = 0;
+      lastWalkUp.clear();
+    };
+
     const triggerCollect = (pinId: string, method: 'walkup' | 'summon') => {
-      if (localCollected.has(pinId)) return;
-      localCollected.add(pinId);
+      if (method === 'walkup') lastWalkUp.set(pinId, elapsedSec);
       engine.markCollected(pinId);
       removeEntity(pinId);
 
@@ -236,28 +270,70 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         providerRef.current.setSimulatorInput(simulatorInputRef.current);
       }
 
-      lastCameraPosRef.current.copy(camera.position);
       camera.getWorldDirection(camForward);
-      camRight.crossVectors(camForward, camera.up).normalize();
+      const horizontal = Math.hypot(camForward.x, camForward.z);
+      if (horizontal > 0.25) cameraYawRad = Math.atan2(camForward.x, -camForward.z);
 
-      // Update debug horizon ring
-      if (horizonRing) {
-        horizonRing.visible = showHorizonRef.current;
-        horizonRing.position.set(camera.position.x, camera.position.y - 0.1, camera.position.z);
+      const simulated = activeMode === 'simulator';
+      const gpsFix = (simulated ? simulatorSensors : sensorHub).getWeightedGpsFix();
+      const heading = simulated ? null : sensorHub.getLatestHeading();
+      const headingDeg = heading?.headingDeg ?? null;
+      let waiting = status !== 'tracking' ? statusDetail : '';
+      if (status !== 'tracking' || (!aligned && horizontal < 0.25)) {
+        stableSeconds = 0;
+        if (!aligned) headingSin = headingCos = lastHeadingTime = 0;
+        waiting ||= 'Hold your phone upright to align.';
+      } else if (!simulated) {
+        stableSeconds += dt;
+        if (aligned && stableSeconds < 0.25) waiting = 'Restoring tracking…';
+      }
+      if (!waiting && !aligned && !simulated) {
+        // Average paired offsets, not raw compass headings. Turning the phone
+        // during setup changes both azimuths together.
+        if (heading && heading.timestamp !== lastHeadingTime && heading.accuracyDeg <= 35) {
+          const offset = degreesToRadians(heading.headingDeg) - cameraYawRad;
+          headingSin = 0.85 * headingSin + Math.sin(offset);
+          headingCos = 0.85 * headingCos + Math.cos(offset);
+          lastHeadingTime = heading.timestamp;
+        }
+        const warmup = AR_GAMEPLAY_CONFIG.tracking.gpsWarmupMaxMs / 1000;
+        if (hunt.type === 'geolocation' && (!gpsFix || (gpsFix.accuracy > 10 && stableSeconds < warmup))) {
+          waiting = 'Waiting for GPS. Check precise location access.';
+        } else if (stableSeconds < 0.3 || (!lastHeadingTime && stableSeconds < 1.2)) {
+          waiting = 'Hold steady to align.';
+        }
       }
 
-      const gpsFix = sensorHub.getWeightedGpsFix();
-      const headingDeg = sensorHub.getSmoothedHeadingDeg();
-      const anchors = engine.update({
+      if (horizonRing) {
+        horizonRing.visible = !waiting && showHorizonRef.current;
+        horizonRing.position.set(camera.position.x, camera.position.y - 0.1, camera.position.z);
+      }
+      if (waiting) {
+        resetFocus();
+        for (const rec of entities.values()) rec.bundle.root.visible = false;
+      }
+      if (renderedStyle !== coinStyleRef.current) {
+        renderedStyle = coinStyleRef.current;
+        resetFocus();
+        for (const id of entities.keys()) removeEntity(id);
+      }
+
+      const anchors = waiting ? [] : engine.update({
         cameraPosition: camera.position,
         cameraForward: camForward,
         gpsFix,
-        headingDeg,
+        // Without an absolute compass, Align treats the current view as north.
+        headingDeg: simulated || aligned ? null : lastHeadingTime
+          ? radiansToDegrees(Math.atan2(headingSin, headingCos) + cameraYawRad)
+          : 0,
+        dt,
       });
+      if (!waiting) aligned = true;
 
       // Sync meshes with anchor states
       for (const anchor of anchors) {
-        if (anchor.collected || localCollected.has(anchor.pinId)) {
+        if (anchor.collected || anchor.realDistanceMeters > AR_GAMEPLAY_CONFIG.tracking.farBeaconMaxRenderDistanceMeters) {
+          if (summoningPinId === anchor.pinId) resetFocus();
           if (entities.has(anchor.pinId)) {
             removeEntity(anchor.pinId);
           }
@@ -266,13 +342,14 @@ export const ARViewport: React.FC<ARViewportProps> = ({
 
         let rec = entities.get(anchor.pinId);
         if (!rec) {
-          const bundle = createLootEntityBundle(anchor.objectType, coinStyle);
+          const bundle = createLootEntityBundle(anchor.objectType, renderedStyle, templates);
           bundle.root.position.set(anchor.worldPos.x, anchor.worldPos.y, anchor.worldPos.z);
           scene.add(bundle.root);
           rec = {
             pinId: anchor.pinId,
             bundle,
             basePos: new THREE.Vector3(anchor.worldPos.x, anchor.worldPos.y, anchor.worldPos.z),
+            restingYaw: Math.atan2(camera.position.x - anchor.worldPos.x, camera.position.z - anchor.worldPos.z),
             summonStartPos: null,
             summonInitialDist: 0,
             summonProgress: 0,
@@ -281,6 +358,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           entities.set(anchor.pinId, rec);
         }
 
+        rec.bundle.root.visible = true;
         // Update basePos when not mid-summon
         if (summoningPinId !== anchor.pinId) {
           rec.basePos.set(anchor.worldPos.x, anchor.worldPos.y, anchor.worldPos.z);
@@ -298,13 +376,10 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         summonSpeedMinMps,
         summonSpeedMaxMps,
         summonScaleMax,
-        bobAmplitudeMeters,
-        bobPeriodSec,
-        spinPeriodSec,
       } = AR_GAMEPLAY_CONFIG.gameplay;
 
       const effectiveFocusRange =
-        gpsFix && gpsFix.accuracy > degradedGpsThresholdMeters
+        hunt.type === 'geolocation' && gpsFix && gpsFix.accuracy > degradedGpsThresholdMeters
           ? degradedGpsFocusRangeMeters
           : focusRangeMeters;
 
@@ -317,14 +392,18 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       let bestFocusDist = Infinity;
       let bestFocusCenterOffset = Infinity;
 
-      const bobOffset =
-        Math.sin((elapsedSec / bobPeriodSec) * Math.PI * 2) * bobAmplitudeMeters;
-      const spinAngle = (elapsedSec / spinPeriodSec) * Math.PI; // 180 deg per 2s (matches iOS)
-
       for (const anchor of anchors) {
-        if (anchor.collected || localCollected.has(anchor.pinId)) continue;
+        if (anchor.collected) continue;
         const rec = entities.get(anchor.pinId);
-        if (!rec) continue;
+        // Keep compass guidance for out-of-range pins without allocating meshes.
+        if (!rec) {
+          if (anchor.realDistanceMeters < nearestDist) {
+            nearestDist = anchor.realDistanceMeters;
+            nearestPinId = anchor.pinId;
+            nearestWorldPos = distantPosition.copy(anchor.worldPos);
+          }
+          continue;
+        }
 
         const isBeingSummoned = summoningPinId === anchor.pinId && isSummoningRef.current;
 
@@ -339,14 +418,11 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           }
         }
 
-        // Apply idle spin + bobbing
-        rec.bundle.visual.rotation.y = spinAngle;
+        // Keep a stable reference against the camera feed. Only animate
+        // the model during an intentional summon.
         if (!isBeingSummoned) {
-          rec.bundle.root.position.set(
-            rec.basePos.x,
-            rec.basePos.y + bobOffset,
-            rec.basePos.z
-          );
+          rec.bundle.visual.rotation.y = rec.restingYaw;
+          rec.bundle.root.position.copy(rec.basePos);
         }
 
         // Distance from live camera
@@ -416,7 +492,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         }
 
         // Walk-up auto-collect (< 0.25m)
-        if (dist <= walkUpCollectMeters) {
+        if (!isBeingSummoned && dist <= walkUpCollectMeters &&
+            elapsedSec - (lastWalkUp.get(anchor.pinId) ?? -Infinity) > 5) {
           triggerCollect(anchor.pinId, 'walkup');
           continue;
         }
@@ -451,6 +528,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         const ringMat = rec.bundle.focusRing.material as THREE.MeshBasicMaterial;
         const isFocusedOrSummoning =
           focusedPinId === anchor.pinId || summoningPinId === anchor.pinId;
+        rec.bundle.focusRing.visible = isFocusedOrSummoning;
         ringMat.opacity = isFocusedOrSummoning ? 0.72 + Math.sin(elapsedSec * 7) * 0.2 : 0;
         if (isFocusedOrSummoning) {
           rec.bundle.focusRing.lookAt(camera.position);
@@ -504,7 +582,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
             const easedSpeed =
               summonSpeedMinMps +
               (summonSpeedMaxMps - summonSpeedMinMps) * Math.pow(traveledRatio, 3);
-            const pullDir = new THREE.Vector3()
+            const pullDir = toEntity
               .subVectors(camera.position, rec.bundle.root.position)
               .normalize();
             rec.bundle.root.position.addScaledVector(pullDir, easedSpeed * dt);
@@ -533,28 +611,12 @@ export const ARViewport: React.FC<ARViewportProps> = ({
 
       // Compute relative horizontal bearing to nearest loot for 3D compass needle
       if (nearestWorldPos) {
-        const flatToNearest = new THREE.Vector3(
-          nearestWorldPos.x - camera.position.x,
-          0,
-          nearestWorldPos.z - camera.position.z
-        );
-        const flatFwd = new THREE.Vector3(camForward.x, 0, camForward.z);
-        const flatRight = new THREE.Vector3(camRight.x, 0, camRight.z);
-
-        if (flatToNearest.lengthSq() > 0.001 && flatFwd.lengthSq() > 0.001) {
-          flatToNearest.normalize();
-          flatFwd.normalize();
-          flatRight.normalize();
-          const targetBearing = Math.atan2(
-            flatToNearest.dot(flatRight),
-            flatToNearest.dot(flatFwd)
-          );
-          smoothedBearingRad = lerpAngleRad(
-            smoothedBearingRad,
-            targetBearing,
-            Math.min(1, AR_GAMEPLAY_CONFIG.tracking.compassSmoothingFactor * (dt * 10))
-          );
-        }
+        const dx = nearestWorldPos.x - camera.position.x;
+        const dz = nearestWorldPos.z - camera.position.z;
+        const targetBearing = Math.atan2(dx, -dz) - cameraYawRad;
+        // Keep the CSS angle continuous across +/-180 degrees.
+        const gain = 1 - Math.exp(-AR_GAMEPLAY_CONFIG.tracking.compassSmoothingFactor * 10 * dt);
+        smoothedBearingRad += shortestAngleDeltaRad(smoothedBearingRad, targetBearing) * gain;
       }
 
       // Push throttled telemetry (~10 Hz) to React HUD
@@ -562,13 +624,15 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       if (nowMs - lastTelemetryPush >= 100) {
         lastTelemetryPush = nowMs;
         const activeAnchors = anchors.filter(
-          (a) => !a.collected && !localCollected.has(a.pinId)
+          (a) => !a.collected
         );
         onTelemetryRef.current(
           {
             provider: activeMode,
-            status,
-            statusDetail,
+            status: waiting && status === 'tracking' ? 'initializing' : status,
+            statusDetail: waiting || statusDetail,
+            manualNorth: !simulated && !lastHeadingTime && !engine.isWalkCalibrated(),
+            cameraYawRad,
             fps: currentFps,
             gpsFix,
             headingDeg,
@@ -614,7 +678,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
             },
             onSceneReady: ({ scene, renderer }) => {
               sceneRef = scene;
-              setupLootLighting(scene, renderer);
+              disposeLighting = setupLootLighting(scene, renderer);
               horizonRing = createDebugHorizonRing();
               scene.add(horizonRing);
             },
@@ -639,7 +703,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       // 8thwall / webxr -> sensor-fusion -> simulator
       if (preferredMode === '8thwall' || preferredMode === 'webxr') {
         const sfStarted = await attemptStart('sensor-fusion');
-        if (!disposed && sfStarted) {
+        if (disposed) return;
+        if (sfStarted) {
           onProviderResolvedRef.current?.(
             'sensor-fusion',
             `${preferredMode} unavailable — switched to Gyro Sensor Fusion`
@@ -663,13 +728,18 @@ export const ARViewport: React.FC<ARViewportProps> = ({
 
     return () => {
       disposed = true;
+      recenterRef.current = null;
+      for (const id of entities.keys()) removeEntity(id);
+      for (const template of templates.values()) disposeLootResources(template);
+      if (horizonRing) disposeLootResources(horizonRing);
+      disposeLighting?.();
       providerRef.current?.stop();
       providerRef.current = null;
       entities.clear();
       horizonRing = null;
       sceneRef = null;
     };
-  }, [hunt.id, hunt.type, preferredMode, coinStyle, sensorHub, simulatorInputRef]);
+  }, [hunt.id, hunt.type, preferredMode, sensorHub, simulatorInputRef]);
 
   return (
     <div ref={containerRef} className="ar-canvas-wrap" data-testid="ar-viewport">

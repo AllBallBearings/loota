@@ -103,10 +103,7 @@ export default function ARLabPage() {
   const [collectedIds, setCollectedIds] = useState<Set<string>>(() => new Set());
   const [telemetry, setTelemetry] = useState<ARTelemetry | null>(null);
   const [anchors, setAnchors] = useState<ARPinAnchorState[]>([]);
-  const [geoOrigin, setGeoOrigin] = useState<{ lat: number; lng: number }>({
-    lat: 35.6721,
-    lng: -78.7517,
-  });
+  const [geoOrigin, setGeoOrigin] = useState<{ lat: number; lng: number } | null>(null);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
@@ -161,20 +158,34 @@ export default function ARLabPage() {
     };
   }, [started]);
 
+  // A watchPosition callback can arrive well after the permission prompt.
+  // Freeze the first usable origin for this run before creating the test pins.
+  const waitingForGps = started && scenario === 'geolocation-local' &&
+    preferredMode !== 'simulator' && !geoOrigin;
+  useEffect(() => {
+    if (!waitingForGps) return;
+    return sensorHubRef.current?.onGps(({ lat, lng }) => setGeoOrigin({ lat, lng }));
+  }, [waitingForGps]);
+
+  const exitLab = () => {
+    sensorHubRef.current?.dispose();
+    setGeoOrigin(null);
+    setIsSummoning(false);
+    setStarted(false);
+    setTelemetry(null);
+    setAnchors([]);
+  };
+
   const activeHunt = useMemo(() => {
     return scenario === 'proximity-ring'
       ? createProximityDemoHunt()
-      : createGeoDemoHuntAround(geoOrigin);
+      : createGeoDemoHuntAround(geoOrigin ?? { lat: 35.6721, lng: -78.7517 });
   }, [scenario, geoOrigin]);
 
   const handleLaunchLab = async (mode: ARTrackingMode) => {
     await audioRef.current?.unlock();
     if (mode !== 'simulator') {
       await sensorHubRef.current?.requestPermissions();
-      const fix = sensorHubRef.current?.getWeightedGpsFix();
-      if (fix) {
-        setGeoOrigin({ lat: fix.lat, lng: fix.lng });
-      }
     }
     setCollectedIds(new Set());
     setPreferredMode(mode);
@@ -203,6 +214,17 @@ export default function ARLabPage() {
     },
     [activeHunt.pins.length, pushToast]
   );
+
+  if (waitingForGps) {
+    return (
+      <div className="ar-overlay-screen">
+        <div className="ar-sheet">
+          <p role="status">Waiting for GPS to place test loot nearby. Allow precise location access.</p>
+          <button type="button" className="ar-pill-btn" onClick={exitLab}>Back to AR Lab</button>
+        </div>
+      </div>
+    );
+  }
 
   if (!started) {
     return (
@@ -355,6 +377,8 @@ export default function ARLabPage() {
         onSummonStart={() => setIsSummoning(true)}
         onSummonEnd={() => setIsSummoning(false)}
         onModeChange={(next) => {
+          if (next !== 'simulator') void sensorHubRef.current?.requestPermissions();
+          setIsSummoning(false);
           setPreferredMode(next);
           setResolvedMode(next);
         }}
@@ -371,7 +395,7 @@ export default function ARLabPage() {
           setRecenterNonce((n) => n + 1);
           pushToast('Test pins reset & world recentered', 'info');
         }}
-        onExit={() => setStarted(false)}
+        onExit={exitLab}
         simulatorInputRef={simulatorInputRef}
       />
     </div>

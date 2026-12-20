@@ -63,11 +63,13 @@ export interface ARTelemetry {
   headingDeg: number | null;
   yawOffsetDeg: number;
   walkCalibrated: boolean;
+  manualNorth: boolean;
   lockedPinCount: number;
   totalActivePins: number;
   nearestPinId: string | null;
   nearestDistanceMeters: number | null;
-  nearestBearingRad: number; // relative to camera forward (-PI..PI, +right)
+  nearestBearingRad: number; // continuous relative angle for CSS rotation, +right
+  cameraYawRad: number;
   focusedPinId: string | null;
   focusedDistanceMeters: number | null;
   isSummoning: boolean;

@@ -43,6 +43,7 @@ export class SimulatorProvider implements ARTrackingProvider {
   private pitch = -0.04;
   private camPos = new THREE.Vector3(0, 1.6, 0);
 
+  private canvas: HTMLCanvasElement | null = null;
   private isDragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -112,6 +113,7 @@ export class SimulatorProvider implements ARTrackingProvider {
     });
 
     onSceneReady({ scene, camera, renderer });
+    this.canvas = canvas;
     this.attachControls(canvas);
 
     this.resizeObserver = new ResizeObserver(() => {
@@ -295,6 +297,7 @@ export class SimulatorProvider implements ARTrackingProvider {
 
   public recenter(): void {
     this.camPos.set(0, 1.6, 0);
+    this.lastVirtualGpsEmit = -Infinity;
     this.yaw = 0;
     this.pitch = -0.04;
   }
@@ -308,6 +311,8 @@ export class SimulatorProvider implements ARTrackingProvider {
     this.resizeObserver = null;
     if (this.keyDownHandler) window.removeEventListener('keydown', this.keyDownHandler);
     if (this.keyUpHandler) window.removeEventListener('keyup', this.keyUpHandler);
+    if (this.pointerDownHandler) this.canvas?.removeEventListener('pointerdown', this.pointerDownHandler);
+    this.canvas = null;
     if (this.pointerMoveHandler) window.removeEventListener('pointermove', this.pointerMoveHandler);
     if (this.pointerUpHandler) window.removeEventListener('pointerup', this.pointerUpHandler);
     if (this.renderer) {

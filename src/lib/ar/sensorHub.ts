@@ -10,7 +10,7 @@
 
 import { AR_GAMEPLAY_CONFIG } from './experienceConfig';
 import {
-  circularMeanRad,
+  gpsDeltaToEastNorthMeters,
   degreesToRadians,
   normalizeCompassDeg,
   radiansToDegrees,
@@ -111,10 +111,9 @@ export async function detectEnvironmentCapabilities(): Promise<EnvironmentCapabi
 export class SensorHub {
   private gpsWatchId: number | null = null;
   private gpsBuffer: GpsFix[] = [];
-  private latestGpsFix: GpsFix | null = null;
+  private pendingJump: GpsFix | null = null;
   private weightedGpsFix: GpsFix | null = null;
 
-  private headingBuffer: HeadingSample[] = [];
   private latestHeading: HeadingSample | null = null;
   private latestOrientation: {
     alpha: number;
@@ -140,34 +139,19 @@ export class SensorHub {
     motionGranted: boolean;
     gpsStarted: boolean;
   }> {
-    let orientationGranted = true;
-    let motionGranted = true;
-
-    if (typeof DeviceOrientationEvent !== 'undefined') {
-      const doe = DeviceOrientationEvent as DeviceOrientationEventWithPermission;
-      if (typeof doe.requestPermission === 'function') {
-        try {
-          const result = await doe.requestPermission();
-          orientationGranted = result === 'granted';
-        } catch (err) {
-          console.warn('[SensorHub] DeviceOrientation permission failed:', err);
-          orientationGranted = false;
-        }
+    // Both permission calls need the original tap on Safari.
+    const request = async (api: DeviceOrientationEventWithPermission | DeviceMotionEventWithPermission | undefined) => {
+      if (!api?.requestPermission) return true;
+      try {
+        return (await api.requestPermission()) === 'granted';
+      } catch {
+        return false;
       }
-    }
-
-    if (typeof DeviceMotionEvent !== 'undefined') {
-      const dme = DeviceMotionEvent as DeviceMotionEventWithPermission;
-      if (typeof dme.requestPermission === 'function') {
-        try {
-          const result = await dme.requestPermission();
-          motionGranted = result === 'granted';
-        } catch (err) {
-          console.warn('[SensorHub] DeviceMotion permission failed:', err);
-          motionGranted = false;
-        }
-      }
-    }
+    };
+    const [orientationGranted, motionGranted] = await Promise.all([
+      request(window.DeviceOrientationEvent),
+      request(window.DeviceMotionEvent),
+    ]);
 
     this.startOrientationAndMotion();
     const gpsStarted = this.startGpsWatch();
@@ -205,52 +189,55 @@ export class SensorHub {
 
   /** Allows Simulator mode to inject virtual GPS positions cleanly */
   public injectVirtualGpsFix(fix: GpsFix): void {
-    this.ingestGpsFix(fix);
+    // Synthetic poses are exact, including the jump back to the start on Align.
+    this.weightedGpsFix = fix;
+    for (const listener of this.gpsListeners) listener(fix);
   }
 
   private ingestGpsFix(fix: GpsFix): void {
-    this.latestGpsFix = fix;
+    const previous = this.gpsBuffer.at(-1);
+    if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lng) ||
+        !Number.isFinite(fix.accuracy) || fix.accuracy < 0 ||
+        fix.accuracy > AR_GAMEPLAY_CONFIG.tracking.gpsMaxAcceptableAccuracyMeters ||
+        (previous && fix.timestamp <= previous.timestamp)) return;
 
-    const maxAcceptable = AR_GAMEPLAY_CONFIG.tracking.gpsMaxAcceptableAccuracyMeters;
-    // Keep a rolling window of recent fixes (last 8s, max 10 samples)
-    const now = Date.now();
-    this.gpsBuffer = this.gpsBuffer.filter((s) => now - s.timestamp < 8000);
-
-    // Accept if within accuracy budget OR if buffer is still empty
-    if (fix.accuracy <= maxAcceptable || this.gpsBuffer.length === 0) {
-      this.gpsBuffer.push(fix);
-      if (this.gpsBuffer.length > 10) {
-        this.gpsBuffer.shift();
+    // A single implausible jump must not move the origin. Two consistent
+    // samples can recover from a bad initial fix or a suspended browser tab.
+    if (previous) {
+      const seconds = (fix.timestamp - previous.timestamp) / 1000;
+      const tolerance = Math.max(6, previous.accuracy + fix.accuracy) + 5 * seconds;
+      if (gpsDeltaToEastNorthMeters(previous, fix).distance > tolerance) {
+        if (!this.pendingJump || fix.timestamp - this.pendingJump.timestamp > 4000 ||
+            gpsDeltaToEastNorthMeters(this.pendingJump, fix).distance > Math.max(6, fix.accuracy * 2)) {
+          this.pendingJump = fix;
+          return;
+        }
+        this.gpsBuffer = [];
       }
     }
+    this.pendingJump = null;
+    this.gpsBuffer = this.gpsBuffer.filter((s) => fix.timestamp - s.timestamp < 4000);
+    this.gpsBuffer.push(fix);
+    if (this.gpsBuffer.length > 10) this.gpsBuffer.shift();
 
     // Compute inverse-variance weighted average
     let weightSum = 0;
     let latSum = 0;
     let lngSum = 0;
-    let bestAcc = Infinity;
 
     for (const sample of this.gpsBuffer) {
       const sigma = Math.max(2, sample.accuracy);
-      const w = 1 / (sigma * sigma);
+      const w = Math.exp((sample.timestamp - fix.timestamp) / 900) / (sigma * sigma);
       weightSum += w;
       latSum += sample.lat * w;
       lngSum += sample.lng * w;
-      if (sample.accuracy < bestAcc) bestAcc = sample.accuracy;
     }
 
-    if (weightSum > 0) {
-      this.weightedGpsFix = {
-        lat: latSum / weightSum,
-        lng: lngSum / weightSum,
-        accuracy: bestAcc,
-        timestamp: fix.timestamp,
-        speed: fix.speed,
-        heading: fix.heading,
-      };
-    } else {
-      this.weightedGpsFix = fix;
-    }
+    this.weightedGpsFix = {
+      ...fix,
+      lat: latSum / weightSum,
+      lng: lngSum / weightSum,
+    };
 
     for (const listener of this.gpsListeners) {
       listener(this.weightedGpsFix);
@@ -263,45 +250,42 @@ export class SensorHub {
     if (!this.orientationListener) {
       const handler = (rawEvent: Event) => {
         const e = rawEvent as WebkitDeviceOrientationEvent;
-        if (e.alpha === null || e.beta === null || e.gamma === null) return;
+        if (e.alpha == null || e.beta == null || e.gamma == null ||
+            !Number.isFinite(e.alpha + e.beta + e.gamma)) return;
 
-        this.latestOrientation = {
-          alpha: e.alpha,
-          beta: e.beta,
-          gamma: e.gamma,
-          absolute: Boolean(e.absolute || rawEvent.type === 'deviceorientationabsolute'),
-        };
+        const absolute = Boolean(e.absolute || rawEvent.type === 'deviceorientationabsolute');
+        // Android may send two unrelated alpha reference frames in alternation.
+        // Prefer relative gyro for the pose. Use absolute samples only for north.
+        if (!absolute || !this.latestOrientation || this.latestOrientation.absolute) {
+          this.latestOrientation = { alpha: e.alpha, beta: e.beta, gamma: e.gamma, absolute };
+        }
 
-        let headingDeg: number | null = null;
-        let accuracyDeg = 25;
-        let isTrueNorth = false;
-
-        if (typeof e.webkitCompassHeading === 'number' && !Number.isNaN(e.webkitCompassHeading)) {
-          headingDeg = normalizeCompassDeg(e.webkitCompassHeading);
-          accuracyDeg =
-            typeof e.webkitCompassAccuracy === 'number' && e.webkitCompassAccuracy > 0
-              ? e.webkitCompassAccuracy
-              : 15;
-          isTrueNorth = true;
-        } else if (e.absolute || rawEvent.type === 'deviceorientationabsolute') {
-          headingDeg = normalizeCompassDeg(360 - e.alpha);
-          accuracyDeg = 18;
-          isTrueNorth = true;
+        let headingDeg: number;
+        let accuracyDeg = 18;
+        if (typeof e.webkitCompassHeading === 'number' && Number.isFinite(e.webkitCompassHeading)) {
+          if (e.webkitCompassHeading < 0 || (e.webkitCompassAccuracy ?? 0) < 0) return;
+          headingDeg = e.webkitCompassHeading;
+          accuracyDeg = e.webkitCompassAccuracy ?? 15;
+        } else if (absolute) {
+          // Project the rear camera (-Z) onto the horizontal plane. Alpha
+          // alone can flip 180 degrees as an upright phone passes vertical.
+          const beta = degreesToRadians(e.beta);
+          const gamma = degreesToRadians(e.gamma);
+          const x = -Math.sin(gamma);
+          const y = Math.sin(beta) * Math.cos(gamma);
+          if (Math.hypot(x, y) < 0.25) return;
+          headingDeg = radiansToDegrees(Math.atan2(x, y)) - e.alpha;
         } else {
-          headingDeg = normalizeCompassDeg(360 - e.alpha);
-          accuracyDeg = 45;
-          isTrueNorth = false;
+          return;
         }
-
-        if (headingDeg !== null) {
-          const sample: HeadingSample = {
-            headingDeg,
-            accuracyDeg,
-            isTrueNorth,
-            timestamp: Date.now(),
-          };
-          this.ingestHeading(sample);
-        }
+        const sample = {
+          headingDeg: normalizeCompassDeg(headingDeg),
+          accuracyDeg,
+          isTrueNorth: true,
+          timestamp: Date.now(),
+        };
+        this.latestHeading = sample;
+        for (const listener of this.headingListeners) listener(sample);
       };
 
       this.orientationListener = handler;
@@ -334,8 +318,13 @@ export class SensorHub {
         this.accelMagAvg = this.accelMagAvg * 0.9 + mag * 0.1;
         const dynamicPeak = mag - this.accelMagAvg;
         const now = sample.timestamp;
-        if (dynamicPeak > 1.35 && now - this.lastStepTime > 360) {
+        // Reject handling shocks and turns. Require a walking cadence before
+        // translating the camera, so raising a phone isn't counted as walking.
+        const turning = Math.hypot(sample.alphaRateDeg, sample.betaRateDeg, sample.gammaRateDeg);
+        if (dynamicPeak > 1.35 && dynamicPeak < 6 && turning < 85 && now - this.lastStepTime > 360) {
+          const interval = now - this.lastStepTime;
           this.lastStepTime = now;
+          if (interval > 1100) return;
           this.stepCount += 1;
           const estimatedStepLengthMeters = 0.68;
           for (const listener of this.stepListeners) {
@@ -349,45 +338,14 @@ export class SensorHub {
     }
   }
 
-  private ingestHeading(sample: HeadingSample): void {
-    const now = sample.timestamp;
-    this.latestHeading = sample;
-    this.headingBuffer = this.headingBuffer.filter((h) => now - h.timestamp < 2500);
-
-    // Reject compass spikes when user is spinning fast (> 35 deg/s)
-    const yawRate = Math.abs(this.latestMotion?.alphaRateDeg ?? 0);
-    if (yawRate < 35) {
-      this.headingBuffer.push(sample);
-      if (this.headingBuffer.length > 25) {
-        this.headingBuffer.shift();
-      }
-    }
-
-    for (const listener of this.headingListeners) {
-      listener(sample);
-    }
-  }
-
   public getWeightedGpsFix(): GpsFix | null {
-    return this.weightedGpsFix ?? this.latestGpsFix;
+    const fix = this.weightedGpsFix;
+    return fix && Date.now() - fix.timestamp < 8000 ? fix : null;
   }
 
   public getLatestHeading(): HeadingSample | null {
-    return this.latestHeading;
-  }
-
-  public getSmoothedHeadingDeg(): number | null {
-    if (this.headingBuffer.length === 0) {
-      return this.latestHeading?.headingDeg ?? null;
-    }
-    const meanRad = circularMeanRad(
-      this.headingBuffer.map((h) => ({
-        rad: degreesToRadians(h.headingDeg),
-        weight: 1 / Math.max(5, h.accuracyDeg),
-      }))
-    );
-    if (meanRad === null) return this.latestHeading?.headingDeg ?? null;
-    return normalizeCompassDeg(radiansToDegrees(meanRad));
+    const sample = this.latestHeading;
+    return sample && Date.now() - sample.timestamp < 1000 ? sample : null;
   }
 
   public getLatestOrientation() {
@@ -404,7 +362,8 @@ export class SensorHub {
 
   public onGps(cb: (fix: GpsFix) => void): () => void {
     this.gpsListeners.add(cb);
-    if (this.weightedGpsFix) cb(this.weightedGpsFix);
+    const fix = this.getWeightedGpsFix();
+    if (fix) cb(fix);
     return () => this.gpsListeners.delete(cb);
   }
 
@@ -433,6 +392,14 @@ export class SensorHub {
       window.removeEventListener('devicemotion', this.motionListener, true);
       this.motionListener = null;
     }
+    this.latestOrientation = null;
+    this.latestHeading = null;
+    this.latestMotion = null;
+    this.lastStepTime = 0;
+    this.accelMagAvg = 9.81;
+    this.gpsBuffer = [];
+    this.pendingJump = null;
+    this.weightedGpsFix = null;
     this.gpsListeners.clear();
     this.headingListeners.clear();
     this.stepListeners.clear();

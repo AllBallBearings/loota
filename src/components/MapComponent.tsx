@@ -93,6 +93,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
 ) => {
   const mapRef = useRef<google.maps.Map | null>(null);
   const infoWindowRef = useRef<google.maps.InfoWindow | null>(null);
+  const [mapReady, setMapReady] = useState(false);
   const [markerData, setMarkerData] = useState<MapMarker[]>(initialMarkers);
   const currentGoogleMarkers = useRef<google.maps.Marker[]>([]);
   const markerPinMap = useRef<Map<string, google.maps.Marker>>(new Map());
@@ -255,13 +256,8 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
       return;
     }
 
+    if (mapRef.current) return;
     mapDivRef.current.innerHTML = '';
-
-    if (mapRef.current) {
-      mapRef.current = null;
-      currentGoogleMarkers.current.forEach((marker) => marker.setMap(null));
-      currentGoogleMarkers.current = [];
-    }
 
     const defaultCenter = { lat: 40.7128, lng: -74.006 };
 
@@ -285,13 +281,14 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
       });
 
       infoWindowRef.current = new window.google.maps.InfoWindow();
+      setMapReady(true);
       window.google.maps.event.trigger(mapRef.current, 'resize');
     } catch (error) {
       console.error('Error initializing map:', error);
       return;
     }
 
-    if (focusOnMarkers && initialMarkers.length > 0) {
+    if (initialMarkers.length > 0) {
       hasAutoFittedRef.current = true;
       setTimeout(() => fitMapToMarkers(initialMarkers), 100);
     } else if (!focusOnMarkers && navigator.geolocation) {
@@ -438,9 +435,9 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
     }
   }, [highlightedPinId, onPinSelect, showInfoWindow]);
 
-  // Sync Google Map markers whenever markerData or highlight changes
+  // Sync pins after the async map load, including drafts restored on mode changes.
   useEffect(() => {
-    if (!mapRef.current || !window.google) return;
+    if (!mapReady || !mapRef.current || !window.google) return;
 
     currentGoogleMarkers.current.forEach((marker) => marker.setMap(null));
     currentGoogleMarkers.current = [];
@@ -486,7 +483,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
     });
 
     onMarkersChange?.(markerData);
-  }, [markerData, onMarkersChange, highlightedPinId, createPinIcon, focusOnMarkers, highlightPin]);
+  }, [mapReady, markerData, onMarkersChange, highlightedPinId, createPinIcon, focusOnMarkers, highlightPin]);
 
   useImperativeHandle(ref, () => ({
     getMarkers: () => markerData,
