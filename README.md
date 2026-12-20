@@ -52,10 +52,10 @@ npm run test:e2e  # Playwright tests
 
 Open `/ar-lab` on an HTTPS deployment of the branch. It uses the hunt player’s tracking code with test loot and does not submit prize claims. Allow camera and motion access, plus precise location for GPS tests. Check the provider badge after startup, since a device can fall back to Gyro Fusion.
 
-1. Choose **Proximity Ring** and launch **8th Wall**. Stand in a well-lit area with recognizable features and hold the phone upright. If prompted, face north and tap **Align**. The first coin is 12 ft north of the start.
+1. Choose **Proximity Ring** and launch **8th Wall**. Stand in a well-lit area with recognizable features and hold the phone upright. If the HUD shows **Manual north**, face north and choose **Align → Re-Sync GPS & Map**. The first coin is 12 ft north of the start.
 2. Pick a stationary landmark behind the coin. Turn away and back, step sideways a meter, then return to the starting mark. Look for parallax during the sidestep and check that the coin returns to the same sightline. The radar should turn with the camera.
 3. Cover the camera briefly. When tracking reports limited quality, the player should pause collection and hide the loot. Uncover the lens and aim at the same scene to recover. Check that no claim went through during the interruption.
-4. Try **GPS Local Lock** outdoors. Walk toward the distant pin and check **AR Tools** for the locked count. Inside 15 m, the pin should stay in the local scene even after turning away. **Align** deliberately rebuilds placement and resets test loot in the lab. Live hunts retain claims.
+4. Try **GPS Local Lock** outdoors. Walk toward the distant pin and check **AR Tools** for the locked count. Inside 15 m, the pin should stay in the local scene even after turning away. After the initial compass settles, automatic corrections only move distant pins. **Align → Re-Sync GPS & Map** deliberately rebuilds placement and resets test loot in the lab. Live hunts retain claims.
 5. Repeat on iPhone Safari and Android Chrome. Record the device, browser, provider, FPS, GPS accuracy and whether the error is an initial bearing offset or movement after placement.
 
 Gyro Fusion estimates forward steps from motion sensors. Walking sideways or backward and long walks can introduce drift. The automated checks replay poses and simulated sensor inputs. Physical camera tracking needs the walking test above.

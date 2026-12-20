@@ -24,6 +24,7 @@ import { SensorFusionProvider } from '@/lib/ar/providers/sensorFusionProvider';
 import { SimulatorProvider } from '@/lib/ar/providers/simulatorProvider';
 import { WebXRProvider } from '@/lib/ar/providers/webxrProvider';
 import type {
+  ARAlignmentController,
   ARPinAnchorState,
   ARTelemetry,
   ARTrackingMode,
@@ -40,12 +41,15 @@ export interface ARViewportProps {
   showHorizon: boolean;
   isSummoning: boolean;
   recenterNonce: number;
+  cameraRestartNonce?: number;
   externalCollectedPinIds: Set<string>;
   simulatorInputRef?: React.MutableRefObject<SimulatorInput>;
+  alignmentRef?: React.MutableRefObject<ARAlignmentController | null>;
   onTelemetry: (telemetry: ARTelemetry, anchors: ARPinAnchorState[]) => void;
   onPinCollected: (pinId: string, method: 'walkup' | 'summon') => void;
   onFocusChange?: (pinId: string | null) => void;
   onProviderResolved?: (mode: ARTrackingMode, fallbackReason?: string) => void;
+  onCameraFrozenChange?: (frozen: boolean, reason?: string) => void;
 }
 
 interface ActiveEntityRecord {
@@ -67,12 +71,15 @@ export const ARViewport: React.FC<ARViewportProps> = ({
   showHorizon,
   isSummoning,
   recenterNonce,
+  cameraRestartNonce = 0,
   externalCollectedPinIds,
   simulatorInputRef,
+  alignmentRef,
   onTelemetry,
   onPinCollected,
   onFocusChange,
   onProviderResolved,
+  onCameraFrozenChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -84,6 +91,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
   const onPinCollectedRef = useRef(onPinCollected);
   const onFocusChangeRef = useRef(onFocusChange);
   const onProviderResolvedRef = useRef(onProviderResolved);
+  const onCameraFrozenChangeRef = useRef(onCameraFrozenChange);
   const externalCollectedRef = useRef(externalCollectedPinIds);
 
   useEffect(() => {
@@ -99,7 +107,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     onPinCollectedRef.current = onPinCollected;
     onFocusChangeRef.current = onFocusChange;
     onProviderResolvedRef.current = onProviderResolved;
-  }, [onTelemetry, onPinCollected, onFocusChange, onProviderResolved]);
+    onCameraFrozenChangeRef.current = onCameraFrozenChange;
+  }, [onTelemetry, onPinCollected, onFocusChange, onProviderResolved, onCameraFrozenChange]);
 
   const engineRef = useRef<GeoAnchorEngine | null>(null);
   const providerRef = useRef<ARTrackingProvider | null>(null);
@@ -108,6 +117,10 @@ export const ARViewport: React.FC<ARViewportProps> = ({
   useEffect(() => {
     coinStyleRef.current = coinStyle;
   }, [coinStyle]);
+  const simulatorSensorsRef = useRef<SensorHub | null>(null);
+  const activeModeRef = useRef<ARTrackingMode>(preferredMode);
+  const lastCameraPosRef = useRef(new THREE.Vector3(0, 1.6, 0));
+  const lastCameraFwdRef = useRef(new THREE.Vector3(0, 0, -1));
   const pinsRef = useRef(hunt.pins);
   useEffect(() => {
     pinsRef.current = hunt.pins;
@@ -119,7 +132,44 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     engineRef.current?.syncExternalCollections(externalCollectedPinIds);
   }, [externalCollectedPinIds]);
 
-  // Handle manual recenter trigger
+  // Imperative zero-refresh map alignment controller exposed to HUD
+  useEffect(() => {
+    if (!alignmentRef) return;
+    alignmentRef.current = {
+      realignToMap: async () => {
+        const isSim = activeModeRef.current === 'simulator';
+        const freshGps = isSim
+          ? simulatorSensorsRef.current?.getWeightedGpsFix()
+          : await sensorHub.requestFreshGpsFix(2500);
+        const gpsToUse = freshGps ?? sensorHub.getWeightedGpsFix();
+        engineRef.current?.realignToMap({
+          cameraPosition: lastCameraPosRef.current,
+          cameraForward: lastCameraFwdRef.current,
+          gpsFix: gpsToUse,
+          headingDeg: isSim ? null : sensorHub.getSmoothedHeadingDeg() ?? 0,
+          resetManualOffset: true,
+        });
+        return {
+          usedFreshGps: Boolean(freshGps),
+          accuracyMeters: gpsToUse ? Math.round(gpsToUse.accuracy) : null,
+        };
+      },
+      nudgeYawDeg: (deltaDeg: number) => {
+        engineRef.current?.nudgeYawDeg(deltaDeg, lastCameraPosRef.current);
+      },
+      setManualYawOffsetDeg: (offsetDeg: number) => {
+        engineRef.current?.setManualYawOffsetDeg(offsetDeg, lastCameraPosRef.current);
+      },
+      resetManualYawOffset: () => {
+        engineRef.current?.resetManualYawOffset(lastCameraPosRef.current);
+      },
+    };
+    return () => {
+      alignmentRef.current = null;
+    };
+  }, [alignmentRef, sensorHub]);
+
+  // Handle legacy recenterNonce trigger via zero-refresh map realignment
   useEffect(() => {
     if (recenterNonce === 0) return;
     recenterRef.current?.();
@@ -136,6 +186,10 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     const engine = new GeoAnchorEngine({ type: hunt.type, pins: initialPins });
     engine.syncExternalCollections(externalCollectedRef.current);
     engineRef.current = engine;
+
+    if (hunt.type === 'geolocation' && preferredMode !== 'simulator') {
+      sensorHub.startGpsWatch();
+    }
 
     // Pick initial GPS origin for Simulator mode (center near first geolocation pin!)
     let simOrigin: { lat: number; lng: number } | undefined;
@@ -156,6 +210,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     const templates = new Map<string, THREE.Group>();
     let disposeLighting: (() => void) | undefined;
     const simulatorSensors = new SensorHub();
+    simulatorSensorsRef.current = simulatorSensors;
     let renderedStyle = coinStyleRef.current;
     let aligned = false;
     let stableSeconds = 0;
@@ -178,9 +233,37 @@ export const ARViewport: React.FC<ARViewportProps> = ({
 
     let elapsedSec = 0;
     let frameCount = 0;
+    let totalFrames = 0;
+    let lastFrameAtMs = 0;
     let fpsAccum = 0;
     let currentFps = 60;
     let lastTelemetryPush = 0;
+    let cameraFrozen = false;
+    let postStartReady = false;
+
+    const setCameraFrozen = (nextFrozen: boolean, reason?: string) => {
+      if (activeMode === 'simulator') return;
+      if (nextFrozen === cameraFrozen) return;
+      cameraFrozen = nextFrozen;
+      onCameraFrozenChangeRef.current?.(nextFrozen, reason);
+    };
+
+    const hasBrokenDomCameraVideo = (): boolean => {
+      if (typeof document === 'undefined') return false;
+      const videos = Array.from(document.querySelectorAll('video'));
+      for (const video of videos) {
+        const src = video.srcObject as MediaStream | null;
+        if (!src || typeof src.getVideoTracks !== 'function') continue;
+        const tracks = src.getVideoTracks();
+        if (tracks.length > 0 && tracks.every((t) => t.readyState !== 'live' || t.muted)) {
+          return true;
+        }
+        if (video.paused || video.ended) {
+          return true;
+        }
+      }
+      return false;
+    };
 
     const camForward = new THREE.Vector3();
 
@@ -258,6 +341,18 @@ export const ARViewport: React.FC<ARViewportProps> = ({
 
       elapsedSec += dt;
       frameCount += 1;
+      totalFrames += 1;
+      lastFrameAtMs = performance.now();
+      postStartReady = true;
+
+      if (
+        cameraFrozen &&
+        providerRef.current?.isCameraHealthy?.() !== false &&
+        !hasBrokenDomCameraVideo()
+      ) {
+        setCameraFrozen(false);
+      }
+
       fpsAccum += dt;
       if (fpsAccum >= 0.5) {
         currentFps = Math.round(frameCount / fpsAccum);
@@ -271,15 +366,18 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       }
 
       camera.getWorldDirection(camForward);
+      lastCameraPosRef.current.copy(camera.position);
+      lastCameraFwdRef.current.copy(camForward);
       const horizontal = Math.hypot(camForward.x, camForward.z);
       if (horizontal > 0.25) cameraYawRad = Math.atan2(camForward.x, -camForward.z);
 
       const simulated = activeMode === 'simulator';
-      const gpsFix = (simulated ? simulatorSensors : sensorHub).getWeightedGpsFix();
+      const sensors = simulated ? simulatorSensors : sensorHub;
+      const gpsFix = sensors.getWeightedGpsFix();
       const heading = simulated ? null : sensorHub.getLatestHeading();
       const headingDeg = heading?.headingDeg ?? null;
-      let waiting = status !== 'tracking' ? statusDetail : '';
-      if (status !== 'tracking' || (!aligned && horizontal < 0.25)) {
+      let waiting = cameraFrozen ? 'Camera paused.' : status !== 'tracking' ? statusDetail : '';
+      if (cameraFrozen || status !== 'tracking' || (!aligned && horizontal < 0.25)) {
         stableSeconds = 0;
         if (!aligned) headingSin = headingCos = lastHeadingTime = 0;
         waiting ||= 'Hold your phone upright to align.';
@@ -323,12 +421,18 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         cameraForward: camForward,
         gpsFix,
         // Without an absolute compass, Align treats the current view as north.
-        headingDeg: simulated || aligned ? null : lastHeadingTime
+        rawGpsFix: sensors.getLatestRawGpsFix(),
+        headingAccuracyDeg: heading?.accuracyDeg,
+        headingTimestamp: heading?.timestamp,
+        headingDeg: aligned || simulated ? headingDeg : lastHeadingTime
           ? radiansToDegrees(Math.atan2(headingSin, headingCos) + cameraYawRad)
           : 0,
-        dt,
+        dtSec: dt,
       });
-      if (!waiting) aligned = true;
+      if (!waiting) {
+        aligned = true;
+        if (heading) lastHeadingTime = heading.timestamp;
+      }
 
       // Sync meshes with anchor states
       for (const anchor of anchors) {
@@ -460,8 +564,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         rec.bundle.farDistanceSprite.visible = showFarGlow;
 
         if (showFarGlow) {
-          // Scale proportionally to distance so the soft veil & distance pill stay crisp at 100ft–500ft
-          const scaledWidth = Math.max(2.4, dist * 0.12);
+          // Scale proportionally to distance so the soft veil & distance pill stay crisp at 100ft–1000ft+
+          const scaledWidth = Math.max(2.6, dist * 0.13);
           rec.bundle.farBeacon.scale.set(scaledWidth, scaledWidth, 1);
           rec.bundle.farBeacon.position.y = scaledWidth * 0.65;
           // Cylindrical billboard: stays upright while facing the camera horizontally
@@ -472,12 +576,18 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           rec.bundle.farBeacon.rotation.set(0, yawToCam, 0);
           beaconMat.opacity = rec.farBeaconOpacity;
 
-          // Distance readout centered cleanly inside the glowing core
-          const labelW = Math.max(1.8, dist * 0.095);
-          rec.bundle.farDistanceSprite.scale.set(labelW, labelW * (96 / 256), 1);
-          rec.bundle.farDistanceSprite.position.y = scaledWidth * 0.45;
+          // Size the distance pill directly from the camera's horizontal view frustum at `dist`
+          // so it occupies ~28% of a mobile screen's width (~110 CSS px wide / ~44 CSS px tall)
+          // regardless of whether the loot is 110 ft or 900 ft away!
+          const vFovRad = (camera.fov * Math.PI) / 180;
+          const visibleHeightAtDist = 2 * dist * Math.tan(vFovRad * 0.5);
+          const visibleWidthAtDist = visibleHeightAtDist * Math.max(0.45, camera.aspect || 0.56);
+          const labelW = Math.max(3.6, visibleWidthAtDist * 0.28);
+          const labelH = labelW * (256 / 640);
+          rec.bundle.farDistanceSprite.scale.set(labelW, labelH, 1);
+          rec.bundle.farDistanceSprite.position.y = Math.max(scaledWidth * 0.52, labelH * 0.68);
           rec.bundle.updateFarDistanceText(formatDistanceFeet(dist));
-          labelMat.opacity = Math.min(1, rec.farBeaconOpacity * 1.25);
+          labelMat.opacity = Math.min(1, rec.farBeaconOpacity * 1.5);
         } else {
           beaconMat.opacity = 0;
           labelMat.opacity = 0;
@@ -626,44 +736,173 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         const activeAnchors = anchors.filter(
           (a) => !a.collected
         );
-        onTelemetryRef.current(
-          {
-            provider: activeMode,
-            status: waiting && status === 'tracking' ? 'initializing' : status,
-            statusDetail: waiting || statusDetail,
-            manualNorth: !simulated && !lastHeadingTime && !engine.isWalkCalibrated(),
-            cameraYawRad,
-            fps: currentFps,
-            gpsFix,
-            headingDeg,
-            yawOffsetDeg: engine.getSlamToNorthYawDeg(),
-            walkCalibrated: engine.isWalkCalibrated(),
-            lockedPinCount: activeAnchors.filter((a) => a.phase === 'locked').length,
-            totalActivePins: activeAnchors.length,
-            nearestPinId,
-            nearestDistanceMeters: Number.isFinite(nearestDist) ? nearestDist : null,
-            nearestBearingRad: smoothedBearingRad,
-            focusedPinId,
-            focusedDistanceMeters,
-            isSummoning: Boolean(summoningPinId && isSummoningRef.current),
-            summonProgress: activeSummonProgress,
-            cameraPosition: {
-              x: camera.position.x,
-              y: camera.position.y,
-              z: camera.position.z,
-            },
-            effectiveFocusRangeMeters: effectiveFocusRange,
+        const telemetryPayload: ARTelemetry = {
+          provider: activeMode,
+          status: waiting && status === 'tracking' ? 'initializing' : status,
+          statusDetail: waiting || statusDetail,
+          manualNorth: !simulated && !lastHeadingTime && !engine.isWalkCalibrated(),
+          fps: currentFps,
+          gpsFix,
+          gpsStatus: sensors.getGpsStatus(),
+          gpsError: sensors.getGpsError(),
+          headingDeg,
+          yawOffsetDeg: engine.getSlamToNorthYawDeg(),
+          walkCalibrated: engine.isWalkCalibrated(),
+          lockedPinCount: activeAnchors.filter((a) => a.phase === 'locked').length,
+          totalActivePins: activeAnchors.length,
+          nearestPinId,
+          nearestDistanceMeters: Number.isFinite(nearestDist) ? nearestDist : null,
+          nearestBearingRad: smoothedBearingRad,
+          focusedPinId,
+          focusedDistanceMeters,
+          isSummoning: Boolean(summoningPinId && isSummoningRef.current),
+          summonProgress: activeSummonProgress,
+          cameraPosition: {
+            x: camera.position.x,
+            y: camera.position.y,
+            z: camera.position.z,
           },
-          anchors
+          cameraSlamYawRad: cameraYawRad,
+          manualYawOffsetDeg: engine.getManualYawOffsetDeg(),
+          effectiveFocusRangeMeters: effectiveFocusRange,
+        };
+
+        if (typeof window !== 'undefined') {
+          (
+            window as unknown as {
+              __LOOTA_AR_DEBUG__?: {
+                telemetry: ARTelemetry;
+                anchors: Array<{
+                  pinId: string;
+                  phase: 'far' | 'locked';
+                  worldPos: { x: number; y: number; z: number };
+                  realDistanceMeters: number;
+                }>;
+              };
+            }
+          ).__LOOTA_AR_DEBUG__ = {
+            telemetry: telemetryPayload,
+            anchors: anchors.map((a) => ({
+              pinId: a.pinId,
+              phase: a.phase,
+              worldPos: { ...a.worldPos },
+              realDistanceMeters: a.realDistanceMeters,
+            })),
+          };
+        }
+
+        onTelemetryRef.current(telemetryPayload, anchors);
+      }
+    };
+
+    // Clear any stale frozen banner when starting or reloading the camera
+    onCameraFrozenChangeRef.current?.(false);
+
+    let wasHidden = false;
+    let resumeEarlyTimer: number | null = null;
+    let resumeLateTimer: number | null = null;
+
+    const clearResumeTimers = () => {
+      if (resumeEarlyTimer !== null) {
+        window.clearTimeout(resumeEarlyTimer);
+        resumeEarlyTimer = null;
+      }
+      if (resumeLateTimer !== null) {
+        window.clearTimeout(resumeLateTimer);
+        resumeLateTimer = null;
+      }
+    };
+
+    const evaluateCameraHealth = (framesBeforeCheck?: number, reason?: string) => {
+      if (disposed || activeMode === 'simulator') return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+
+      const providerUnhealthy = providerRef.current?.isCameraHealthy?.() === false;
+      const domVideoBroken = hasBrokenDomCameraVideo();
+      const renderStalled =
+        framesBeforeCheck !== undefined
+          ? totalFrames === framesBeforeCheck
+          : postStartReady && lastFrameAtMs > 0 && performance.now() - lastFrameAtMs > 2500;
+
+      if (providerUnhealthy || domVideoBroken || renderStalled) {
+        setCameraFrozen(
+          true,
+          reason ?? 'Your camera paused after the screen turned off. Tap below to reload it.'
         );
       }
     };
 
+    const schedulePostResumeCheck = () => {
+      clearResumeTimers();
+      if (disposed || activeMode === 'simulator') return;
+      const framesAtReturn = totalFrames;
+      // Fast check catches immediately-ended MediaStreamTracks or lost WebGL contexts
+      resumeEarlyTimer = window.setTimeout(() => {
+        resumeEarlyTimer = null;
+        if (disposed || activeMode === 'simulator') return;
+        if (document.visibilityState !== 'visible') return;
+        if (providerRef.current?.isCameraHealthy?.() === false || hasBrokenDomCameraVideo()) {
+          setCameraFrozen(
+            true,
+            'Your camera paused when the screen locked. Tap below to reload the live feed.'
+          );
+        }
+      }, 350);
+
+      // Second check catches a frozen render loop or stalled video element after waking up
+      resumeLateTimer = window.setTimeout(() => {
+        resumeLateTimer = null;
+        evaluateCameraHealth(
+          framesAtReturn,
+          'Camera feed appears frozen after waking your screen. Tap below to reload it.'
+        );
+      }, 1200);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        wasHidden = true;
+        clearResumeTimers();
+      } else if (document.visibilityState === 'visible' && wasHidden) {
+        wasHidden = false;
+        schedulePostResumeCheck();
+      }
+    };
+
+    const onPageHide = () => {
+      wasHidden = true;
+      clearResumeTimers();
+    };
+
+    const onPageShow = () => {
+      if (wasHidden) {
+        wasHidden = false;
+        schedulePostResumeCheck();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+
+    // Periodic watchdog catches mid-session camera freezes (e.g. phone call or iOS Control Center)
+    const watchdogInterval = window.setInterval(() => {
+      if (!postStartReady || activeMode === 'simulator') return;
+      evaluateCameraHealth();
+    }, 2000);
+
     const startWithFallback = async () => {
+      // Give mobile browsers a brief moment to release camera hardware when reloading
+      if (cameraRestartNonce > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+        if (disposed) return;
+      }
+
       const attemptStart = async (mode: ARTrackingMode): Promise<boolean> => {
         const provider = createProvider(mode);
         providerRef.current = provider;
         activeMode = mode;
+        activeModeRef.current = mode;
 
         try {
           await provider.start({
@@ -674,6 +913,9 @@ export const ARViewport: React.FC<ARViewportProps> = ({
               onStatusChange: (nextStatus, detail) => {
                 status = nextStatus;
                 statusDetail = detail;
+              },
+              onCameraInterrupted: (reason) => {
+                setCameraFrozen(true, reason);
               },
             },
             onSceneReady: ({ scene, renderer }) => {
@@ -733,17 +975,29 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       for (const template of templates.values()) disposeLootResources(template);
       if (horizonRing) disposeLootResources(horizonRing);
       disposeLighting?.();
+      clearResumeTimers();
+      window.clearInterval(watchdogInterval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
       providerRef.current?.stop();
       providerRef.current = null;
       entities.clear();
       horizonRing = null;
       sceneRef = null;
     };
-  }, [hunt.id, hunt.type, preferredMode, sensorHub, simulatorInputRef]);
+  }, [
+    hunt.id,
+    hunt.type,
+    preferredMode,
+    sensorHub,
+    simulatorInputRef,
+    cameraRestartNonce,
+  ]);
 
   return (
     <div ref={containerRef} className="ar-canvas-wrap" data-testid="ar-viewport">
-      <canvas ref={canvasRef} className="ar-canvas" />
+      <canvas key={cameraRestartNonce} ref={canvasRef} className="ar-canvas" />
     </div>
   );
 };

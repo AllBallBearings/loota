@@ -38,6 +38,8 @@ test.describe('Loota Mobile Web AR', () => {
     await expect(page.getByTestId('ar-remaining-count')).toHaveText('3');
 
     await page.getByTestId('ar-recenter-btn').click();
+    await page.getByTestId('ar-realign-snap-btn').click();
+    await page.getByRole('button', { name: 'Close alignment panel' }).click();
     await expect(page.getByTestId('ar-collected-count')).toHaveText('0');
     await expect(summonBtn).toBeVisible();
 
@@ -372,6 +374,17 @@ test.describe('Loota Mobile Web AR', () => {
     await setTracking('NORMAL');
     await expect(page.getByTestId('ar-summon-button')).toBeVisible();
     await expect(page.getByTestId('ar-collected-count')).toHaveText('0');
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const xr8 = (window as unknown as Record<string, { preClearCount?: number }>)
+              .__xr8TestState;
+            return xr8?.preClearCount ?? 0;
+          }),
+        { timeout: 5000 }
+      )
+      .toBeGreaterThan(0);
 
     const initial = await page.evaluate(() => {
       const canvas = document.querySelector<HTMLCanvasElement>('canvas.ar-canvas')!;
@@ -450,6 +463,1576 @@ test.describe('Loota Mobile Web AR', () => {
         canvasWidth: 786,
         canvasHeight: 1520,
         canvasRectHeight: 760,
+      });
+
+    await context.close();
+  });
+
+  test('/hunt/[huntId]/play geolocation AR stays stable under continuous noisy GPS while walking & turning, and realigns to map on-screen without refresh', async ({
+    browser,
+  }) => {
+    const mockHuntId = '44444444-4444-4444-8444-444444444444';
+    const mockUserId = '55555555-5555-4555-8555-555555555555';
+    const baseLat = 35.6721;
+    const baseLng = -78.7517;
+    // WGS84 offsets around 35.6721°N (~110953 m/deg lat, ~90497 m/deg lng)
+    const pinNearLat = baseLat + 12 / 110953; // 12m North
+    const pinNearLng = baseLng;
+    const pinFarLat = baseLat;
+    const pinFarLng = baseLng + 42 / 90497; // 42m East
+
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 700 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+
+    await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 200, json: [] });
+        return;
+      }
+      await route.fulfill({ status: 201, json: { message: 'Registered', userId: mockUserId } });
+    });
+
+    await page.route(new RegExp(`/api/client/hunts/${mockHuntId}(\\?|$)`), async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: {
+          id: mockHuntId,
+          name: 'Park Walk Geo Drop',
+          type: 'geolocation',
+          isCompleted: false,
+          winnerId: null,
+          creator: { id: 'host-geo', name: 'Trailhead Host' },
+          participants: [],
+          pins: [
+            {
+              id: 'geo-pin-near',
+              order: 0,
+              lat: pinNearLat,
+              lng: pinNearLng,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+            {
+              id: 'geo-pin-far',
+              order: 1,
+              lat: pinFarLat,
+              lng: pinFarLng,
+              objectType: 'giftCard',
+              collectedByUserId: null,
+            },
+          ],
+        },
+      });
+    });
+
+    await page.route(
+      new RegExp(`/api/client/hunts/${mockHuntId}/participants`),
+      async (route) => {
+        await route.fulfill({
+          status: 201,
+          json: { message: 'Joined', participationId: 'part-geo-1' },
+        });
+      }
+    );
+
+    // Install controllable 6DoF XR8 camera + continuous mock Geolocation + DeviceOrientation driver
+    await page.addInitScript(
+      ({ initLat, initLng }) => {
+        type PosCb = (pos: GeolocationPosition) => void;
+        const watchCallbacks = new Map<number, PosCb>();
+        let nextWatchId = 1;
+
+        let currentGps = {
+          lat: initLat,
+          lng: initLng,
+          accuracy: 5,
+          timestamp: Date.now(),
+        };
+        let freshFixOverride: { lat: number; lng: number; accuracy: number } | null = null;
+        let freshFixCalls = 0;
+
+        const makeGeoPos = (fix: {
+          lat: number;
+          lng: number;
+          accuracy: number;
+          timestamp: number;
+        }): GeolocationPosition =>
+          ({
+            coords: {
+              latitude: fix.lat,
+              longitude: fix.lng,
+              accuracy: fix.accuracy,
+              altitude: null,
+              altitudeAccuracy: null,
+              heading: null,
+              speed: null,
+              toJSON: () => ({}),
+            },
+            timestamp: fix.timestamp,
+            toJSON: () => ({}),
+          }) as GeolocationPosition;
+
+        Object.defineProperty(navigator, 'geolocation', {
+          configurable: true,
+          value: {
+            watchPosition: (success: PosCb) => {
+              const id = nextWatchId++;
+              watchCallbacks.set(id, success);
+              // Emit initial fix asynchronously
+              window.setTimeout(() => {
+                if (watchCallbacks.has(id)) {
+                  success(makeGeoPos(currentGps));
+                }
+              }, 20);
+              return id;
+            },
+            clearWatch: (id: number) => {
+              watchCallbacks.delete(id);
+            },
+            getCurrentPosition: (success: PosCb) => {
+              freshFixCalls += 1;
+              const fix = freshFixOverride
+                ? { ...freshFixOverride, timestamp: Date.now() }
+                : { ...currentGps, timestamp: Date.now() };
+              currentGps = fix;
+              window.setTimeout(() => success(makeGeoPos(fix)), 15);
+            },
+          },
+        });
+
+        // Controllable 6DoF camera state driven by the test
+        const camPose = { x: 0, y: 1.6, z: 0, yawRad: 0 };
+
+        (window as unknown as Record<string, unknown>).__geoWalkDriver = {
+          setCameraPose: (x: number, z: number, yawRad: number) => {
+            camPose.x = x;
+            camPose.z = z;
+            camPose.yawRad = yawRad;
+          },
+          emitGpsMeters: (eastMeters: number, northMeters: number, accuracy = 6) => {
+            currentGps = {
+              lat: initLat + northMeters / 110953,
+              lng: initLng + eastMeters / 90497,
+              accuracy,
+              timestamp: Date.now(),
+            };
+            watchCallbacks.forEach((cb) => cb(makeGeoPos(currentGps)));
+          },
+          setFreshGpsOverrideMeters: (eastMeters: number, northMeters: number, accuracy = 3.5) => {
+            freshFixOverride = {
+              lat: initLat + northMeters / 110953,
+              lng: initLng + eastMeters / 90497,
+              accuracy,
+            };
+          },
+          emitCompassHeading: (headingDeg: number, webkitInvalid = false) => {
+            const ev = new Event('deviceorientation') as Event & {
+              alpha: number;
+              beta: number;
+              gamma: number;
+              absolute: boolean;
+              webkitCompassHeading?: number;
+              webkitCompassAccuracy?: number;
+            };
+            // Simulate upright phone near beta=90° facing headingDeg
+            ev.alpha = (360 - headingDeg + 360) % 360;
+            ev.beta = 90;
+            ev.gamma = 0;
+            ev.absolute = true;
+            if (webkitInvalid) {
+              ev.webkitCompassHeading = (headingDeg + 180) % 360;
+              ev.webkitCompassAccuracy = -1; // iOS uncalibrated reading — must be ignored!
+            }
+            window.dispatchEvent(ev);
+          },
+          getFreshFixCalls: () => freshFixCalls,
+        };
+
+        // Lightweight XR8 runtime stub driving Three.js camera from camPose
+        type PipelineMod = {
+          name: string;
+          onAttach?: (args: { GLctx: WebGL2RenderingContext | null }) => void;
+          onStart?: (args: {
+            canvas: HTMLCanvasElement;
+            canvasWidth: number;
+            canvasHeight: number;
+          }) => void;
+          onUpdate?: (frame: { processCpuResult: { reality: { trackingStatus: string } } }) => void;
+          onRender?: () => void;
+          onDetach?: () => void;
+        };
+
+        let modules: PipelineMod[] = [];
+        let rafId = 0;
+        let threeScene: {
+          scene: unknown;
+          camera: {
+            position: { set: (x: number, y: number, z: number) => void };
+            rotation: { order: string; set: (x: number, y: number, z: number) => void };
+            updateMatrixWorld: (force?: boolean) => void;
+          };
+          renderer: {
+            toneMapping: number;
+            toneMappingExposure: number;
+            setSize: (w: number, h: number, updateStyle?: boolean) => void;
+            setRenderTarget: (rt: unknown) => void;
+          };
+        } | null = null;
+
+        (window as unknown as Record<string, unknown>).XR8 = {
+          loadChunk: async () => {},
+          XrConfig: { device: () => ({ ANY: 'any', MOBILE: 'mobile' }) },
+          XrController: {
+            configure: () => {},
+            updateCameraProjectionMatrix: () => {},
+            recenter: () => {},
+            pipelineModule: () => ({ name: 'reality' }),
+          },
+          GlTextureRenderer: {
+            pipelineModule: () => ({ name: 'gltexturerenderer', onRender: () => {} }),
+          },
+          Threejs: {
+            xrScene: () => threeScene,
+            pipelineModule: () => ({
+              name: 'threejsrenderer',
+              onStart: ({
+                canvas,
+                canvasWidth,
+                canvasHeight,
+              }: {
+                canvas: HTMLCanvasElement;
+                canvasWidth: number;
+                canvasHeight: number;
+              }) => {
+                const THREE = (
+                  window as unknown as Record<
+                    string,
+                    Record<string, new (...args: unknown[]) => unknown>
+                  >
+                ).THREE;
+                const scene = new THREE.Scene();
+                const camera = new THREE.PerspectiveCamera(
+                  60,
+                  canvasWidth / canvasHeight,
+                  0.05,
+                  500
+                ) as NonNullable<typeof threeScene>['camera'];
+                camera.rotation.order = 'YXZ';
+                const renderer = {
+                  toneMapping: 0,
+                  toneMappingExposure: 1,
+                  setSize: (w: number, h: number) => {
+                    canvas.width = w;
+                    canvas.height = h;
+                  },
+                  setRenderTarget: () => {},
+                };
+                renderer.setSize(canvasWidth, canvasHeight);
+                threeScene = { scene, camera, renderer };
+              },
+            }),
+          },
+          clearCameraPipelineModules: () => {
+            modules = [];
+          },
+          addCameraPipelineModules: (next: PipelineMod[]) => {
+            modules.push(...next);
+          },
+          run: ({ canvas }: { canvas: HTMLCanvasElement }) => {
+            const fakeGl = {
+              SCISSOR_TEST: 0x0c11,
+              FRAMEBUFFER: 0x8d40,
+              COLOR_BUFFER_BIT: 0x4000,
+              isEnabled: () => false,
+              disable: () => {},
+              enable: () => {},
+              bindFramebuffer: () => {},
+              colorMask: () => {},
+              clearColor: () => {},
+              clear: () => {},
+            } as unknown as WebGL2RenderingContext;
+
+            modules.forEach((m) =>
+              m.onStart?.({ canvas, canvasWidth: canvas.width, canvasHeight: canvas.height })
+            );
+            modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
+
+            const loop = () => {
+              if (threeScene) {
+                threeScene.camera.position.set(camPose.x, camPose.y, camPose.z);
+                // Three.js +Y yaw is CCW; clockwise heading yawRad maps to rotation.y = -yawRad
+                threeScene.camera.rotation.set(0, -camPose.yawRad, 0);
+                threeScene.camera.updateMatrixWorld(true);
+              }
+              modules.forEach((m) => m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'NORMAL' } } }));
+              modules.forEach((m) => m.onRender?.());
+              rafId = window.requestAnimationFrame(loop);
+            };
+            rafId = window.requestAnimationFrame(loop);
+          },
+          stop: () => {
+            window.cancelAnimationFrame(rafId);
+            modules.forEach((m) => m.onDetach?.());
+            threeScene = null;
+          },
+        };
+      },
+      { initLat: baseLat, initLng: baseLng }
+    );
+
+    await page.goto(`/hunt/${mockHuntId}/play`);
+    await expect(page.getByTestId('ar-join-screen')).toBeVisible();
+
+    await page.getByTestId('ar-join-name').fill('Walker');
+    await page.getByTestId('ar-join-phone').fill('5559876543');
+    await page.getByTestId('ar-join-live-btn').click();
+    await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+    await expect(page.getByTestId('ar-provider-badge')).toContainText('6DoF SLAM');
+
+    // Seed initial North compass heading and verify iOS invalid compass (-1) is ignored
+    await page.evaluate(() => {
+      const driver = (window as unknown as Record<string, Record<string, (...args: unknown[]) => unknown>>)
+        .__geoWalkDriver;
+      driver.emitCompassHeading(0, false);
+      driver.emitCompassHeading(180, true); // invalid accuracy=-1, should be rejected!
+    });
+
+    // Wait for GeoAnchorEngine to publish initial anchors via telemetry
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const dbg = (window as unknown as Record<string, { anchors?: unknown[] }>)
+              .__LOOTA_AR_DEBUG__;
+            return dbg?.anchors?.length ?? 0;
+          }),
+        { timeout: 5000 }
+      )
+      .toBe(2);
+
+    // Simulate a person walking North, turning 90° East, turning 180° West, and turning South
+    // while GPS updates continuously with ±4m jitter and a 32m multipath spike!
+    const walkSteps = [
+      { east: 0, north: 2, yawRad: 0, jitterE: 2.8, jitterN: -2.1 },
+      { east: 0, north: 5, yawRad: 0, jitterE: -3.2, jitterN: 1.9 },
+      { east: 0, north: 8, yawRad: 0.4, jitterE: 3.5, jitterN: -2.5 },
+      // 90° turn East + sudden 32m multipath GPS teleport spike (must be rejected!)
+      { east: 3, north: 8, yawRad: Math.PI / 2, jitterE: 32, jitterN: -18 },
+      { east: 6, north: 8, yawRad: Math.PI / 2, jitterE: -2.9, jitterN: 3.1 },
+      // 180° U-turn West
+      { east: 3, north: 8, yawRad: -Math.PI / 2, jitterE: 3.4, jitterN: -3.0 },
+      { east: 0, north: 8, yawRad: -Math.PI / 2, jitterE: -2.4, jitterN: 2.2 },
+      // Turn South back toward origin
+      { east: 0, north: 5, yawRad: Math.PI, jitterE: 2.6, jitterN: -2.8 },
+    ];
+
+    const observedYaws: number[] = [];
+    const observedNearPositions: Array<{ x: number; z: number }> = [];
+    const observedFarPositions: Array<{ x: number; z: number }> = [];
+
+    for (const step of walkSteps) {
+      await page.evaluate((s) => {
+        const driver = (
+          window as unknown as Record<string, Record<string, (...args: unknown[]) => unknown>>
+        ).__geoWalkDriver;
+        driver.setCameraPose(s.east, -s.north, s.yawRad);
+        driver.emitGpsMeters(s.east + s.jitterE, s.north + s.jitterN, 7);
+        const deg = (((s.yawRad * 180) / Math.PI) % 360 + 360) % 360;
+        driver.emitCompassHeading(deg, false);
+      }, step);
+      await page.waitForTimeout(180);
+
+      const snap = await page.evaluate(() => {
+        const dbg = (
+          window as unknown as Record<
+            string,
+            {
+              telemetry: { yawOffsetDeg: number };
+              anchors: Array<{ pinId: string; worldPos: { x: number; z: number } }>;
+            }
+          >
+        ).__LOOTA_AR_DEBUG__;
+        return {
+          yaw: dbg.telemetry.yawOffsetDeg,
+          near: dbg.anchors.find((a) => a.pinId === 'geo-pin-near')!.worldPos,
+          far: dbg.anchors.find((a) => a.pinId === 'geo-pin-far')!.worldPos,
+        };
+      });
+
+      observedYaws.push(snap.yaw);
+      observedNearPositions.push(snap.near);
+      observedFarPositions.push(snap.far);
+    }
+
+    // Assert zero 180° swings and rock-solid world anchoring across the entire walk + turns + GPS spikes!
+    for (let i = 0; i < observedYaws.length; i++) {
+      expect(Math.abs(observedYaws[i])).toBeLessThan(20);
+      // Pin Near should stay anchored near (0, -12)
+      expect(Math.hypot(observedNearPositions[i].x - 0, observedNearPositions[i].z - -12)).toBeLessThan(2.5);
+      // Pin Far should stay anchored near (42, 0)
+      expect(Math.hypot(observedFarPositions[i].x - 42, observedFarPositions[i].z - 0)).toBeLessThan(3.0);
+    }
+
+    // Now verify ON-SCREEN MAP REALIGNMENT WITHOUT PAGE REFRESH!
+    await page.evaluate(() => {
+      (window as unknown as Record<string, string>).__noReloadToken = 'still-same-session';
+    });
+
+    // Open on-screen Align panel
+    await page.getByTestId('ar-recenter-btn').click();
+    await expect(page.getByTestId('ar-align-panel')).toBeVisible();
+
+    const beforeFlipNear = await page.evaluate(() => {
+      const dbg = (
+        window as unknown as Record<
+          string,
+          { anchors: Array<{ pinId: string; worldPos: { x: number; z: number } }> }
+        >
+      ).__LOOTA_AR_DEBUG__;
+      return dbg.anchors.find((a) => a.pinId === 'geo-pin-near')!.worldPos;
+    });
+
+    // 1. Tap "Flip 180°" — pin rotates 180° around player's current position (0, -5)
+    await page.getByTestId('ar-align-flip-180').click();
+    await expect(page.getByTestId('ar-align-deg-readout')).toHaveText(/180°/);
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Manual');
+
+    const afterFlipNear = await page.evaluate(() => {
+      const dbg = (
+        window as unknown as Record<
+          string,
+          { anchors: Array<{ pinId: string; worldPos: { x: number; z: number } }> }
+        >
+      ).__LOOTA_AR_DEBUG__;
+      return dbg.anchors.find((a) => a.pinId === 'geo-pin-near')!.worldPos;
+    });
+    // Player is at z = -5; flipping pin near z = -12 around z = -5 moves it to z = +2!
+    expect(beforeFlipNear.z).toBeLessThan(-9);
+    expect(afterFlipNear.z).toBeGreaterThan(-1);
+
+    // 2. Tap "+15°" nudge then "0°" reset
+    await page.getByTestId('ar-align-nudge-right-15').click();
+    await expect(page.getByTestId('ar-align-deg-readout')).not.toHaveText('0°');
+    await page.getByTestId('ar-align-reset-yaw').click();
+    await expect(page.getByTestId('ar-align-deg-readout')).toHaveText('0°');
+
+    // 3. Tap "Re-Sync GPS & Map" with a fresh GPS fix (player actually at 2m North, facing North)
+    const callsBeforeRealign = await page.evaluate(() => {
+      const driver = (
+        window as unknown as Record<string, Record<string, (...args: unknown[]) => unknown>>
+      ).__geoWalkDriver;
+      driver.setCameraPose(0, -5, 0);
+      driver.emitCompassHeading(0, false);
+      driver.setFreshGpsOverrideMeters(0, 2, 3.5);
+      return driver.getFreshFixCalls() as number;
+    });
+    await page.waitForTimeout(120);
+
+    await page.getByTestId('ar-realign-snap-btn').click();
+
+    // Wait for fresh getCurrentPosition to apply and re-anchor pin-near (12m N - 2m N = 10m ahead -> z = -15)
+    await expect
+      .poll(
+        async () =>
+          page.evaluate((before) => {
+            const driver = (
+              window as unknown as Record<string, Record<string, () => number>>
+            ).__geoWalkDriver;
+            const dbg = (
+              window as unknown as Record<
+                string,
+                { anchors: Array<{ pinId: string; worldPos: { x: number; z: number } }> }
+              >
+            ).__LOOTA_AR_DEBUG__;
+            const near = dbg.anchors.find((a) => a.pinId === 'geo-pin-near')!.worldPos;
+            return {
+              freshCallsDelta: driver.getFreshFixCalls() - before,
+              nearZ: Math.round(near.z),
+              token: (window as unknown as Record<string, string>).__noReloadToken,
+            };
+          }, callsBeforeRealign),
+        { timeout: 5000 }
+      )
+      .toEqual({
+        freshCallsDelta: 1,
+        nearZ: -15,
+        token: 'still-same-session',
+      });
+
+    await context.close();
+  });
+
+  test('/hunt/[huntId]/play detects frozen camera after screen lock/unlock and reloads camera front-and-center without refreshing the page', async ({
+    browser,
+  }) => {
+    const mockHuntId = '66666666-6666-4666-8666-666666666666';
+    const mockUserId = '77777777-7777-4777-8777-777777777777';
+
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 700 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+
+    await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 200, json: [] });
+        return;
+      }
+      await route.fulfill({ status: 201, json: { message: 'Registered', userId: mockUserId } });
+    });
+
+    await page.route(new RegExp(`/api/client/hunts/${mockHuntId}(\\?|$)`), async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: {
+          id: mockHuntId,
+          name: 'Screen Lock Recovery Drop',
+          type: 'proximity',
+          proximityRadiusFt: 50,
+          isCompleted: false,
+          winnerId: null,
+          creator: { id: 'host-rec', name: 'Trailhead Host' },
+          participants: [],
+          pins: [
+            {
+              id: 'rec-pin-1',
+              order: 0,
+              distanceFt: 18,
+              directionStr: 'N',
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+          ],
+        },
+      });
+    });
+
+    await page.route(
+      new RegExp(`/api/client/hunts/${mockHuntId}/participants`),
+      async (route) => {
+        await route.fulfill({
+          status: 201,
+          json: { message: 'Joined', participationId: 'part-rec-1' },
+        });
+      }
+    );
+
+    await page.addInitScript(() => {
+      // Controllable document.visibilityState for simulating phone screen off -> on
+      let mockVisibility: DocumentVisibilityState = 'visible';
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => mockVisibility,
+      });
+
+      type PipelineMod = {
+        name: string;
+        onAttach?: (args: { GLctx: WebGL2RenderingContext | null }) => void;
+        onStart?: (args: {
+          canvas: HTMLCanvasElement;
+          canvasWidth: number;
+          canvasHeight: number;
+        }) => void;
+        onCameraStatusChange?: (args: {
+          status: string;
+          stream?: MediaStream;
+          video?: HTMLVideoElement;
+        }) => void;
+        onUpdate?: (frame: { processCpuResult: { reality: { trackingStatus: string } } }) => void;
+        onRender?: () => void;
+        onDetach?: () => void;
+      };
+
+      const cameraLifecycle = {
+        runCount: 0,
+        stopCount: 0,
+        loopFrozen: false,
+        activeTrack: null as (EventTarget & { readyState: string; muted: boolean }) | null,
+      };
+
+      let modules: PipelineMod[] = [];
+      let rafId = 0;
+      let threeScene: {
+        scene: unknown;
+        camera: unknown;
+        renderer: {
+          toneMapping: number;
+          toneMappingExposure: number;
+          setSize: (w: number, h: number) => void;
+          setRenderTarget: (rt: unknown) => void;
+        };
+      } | null = null;
+
+      (window as unknown as Record<string, unknown>).__cameraRecoveryDriver = {
+        getStats: () => ({
+          runCount: cameraLifecycle.runCount,
+          stopCount: cameraLifecycle.stopCount,
+        }),
+        simulateScreenOffWithEndedTrack: () => {
+          mockVisibility = 'hidden';
+          document.dispatchEvent(new Event('visibilitychange'));
+          if (cameraLifecycle.activeTrack) {
+            cameraLifecycle.activeTrack.readyState = 'ended';
+            cameraLifecycle.activeTrack.dispatchEvent(new Event('ended'));
+          }
+        },
+        simulateScreenOn: () => {
+          mockVisibility = 'visible';
+          document.dispatchEvent(new Event('visibilitychange'));
+        },
+        simulateScreenOffWithFrozenLoop: () => {
+          mockVisibility = 'hidden';
+          document.dispatchEvent(new Event('visibilitychange'));
+          cameraLifecycle.loopFrozen = true;
+        },
+      };
+
+      (window as unknown as Record<string, unknown>).XR8 = {
+        loadChunk: async () => {},
+        XrConfig: { device: () => ({ ANY: 'any', MOBILE: 'mobile' }) },
+        XrController: {
+          configure: () => {},
+          updateCameraProjectionMatrix: () => {},
+          recenter: () => {},
+          pipelineModule: () => ({ name: 'reality' }),
+        },
+        GlTextureRenderer: {
+          pipelineModule: () => ({ name: 'gltexturerenderer', onRender: () => {} }),
+        },
+        Threejs: {
+          xrScene: () => threeScene,
+          pipelineModule: () => ({
+            name: 'threejsrenderer',
+            onStart: ({
+              canvas,
+              canvasWidth,
+              canvasHeight,
+            }: {
+              canvas: HTMLCanvasElement;
+              canvasWidth: number;
+              canvasHeight: number;
+            }) => {
+              const THREE = (
+                window as unknown as Record<
+                  string,
+                  Record<string, new (...args: unknown[]) => unknown>
+                >
+              ).THREE;
+              const scene = new THREE.Scene();
+              const camera = new THREE.PerspectiveCamera(60, canvasWidth / canvasHeight, 0.05, 500);
+              const renderer = {
+                toneMapping: 0,
+                toneMappingExposure: 1,
+                setSize: (w: number, h: number) => {
+                  canvas.width = w;
+                  canvas.height = h;
+                },
+                setRenderTarget: () => {},
+              };
+              renderer.setSize(canvasWidth, canvasHeight);
+              threeScene = { scene, camera, renderer };
+            },
+          }),
+        },
+        clearCameraPipelineModules: () => {
+          modules = [];
+        },
+        addCameraPipelineModules: (next: PipelineMod[]) => {
+          modules.push(...next);
+        },
+        run: ({ canvas }: { canvas: HTMLCanvasElement }) => {
+          cameraLifecycle.runCount += 1;
+          cameraLifecycle.loopFrozen = false;
+
+          const mockTrack = Object.assign(new EventTarget(), {
+            readyState: 'live',
+            muted: false,
+            stop: () => {
+              mockTrack.readyState = 'ended';
+            },
+          });
+          cameraLifecycle.activeTrack = mockTrack;
+          const mockStream = {
+            getVideoTracks: () => [mockTrack],
+          } as unknown as MediaStream;
+
+          const fakeGl = {
+            SCISSOR_TEST: 0x0c11,
+            FRAMEBUFFER: 0x8d40,
+            COLOR_BUFFER_BIT: 0x4000,
+            isEnabled: () => false,
+            disable: () => {},
+            enable: () => {},
+            bindFramebuffer: () => {},
+            colorMask: () => {},
+            clearColor: () => {},
+            clear: () => {},
+          } as unknown as WebGL2RenderingContext;
+
+          modules.forEach((m) =>
+            m.onCameraStatusChange?.({ status: 'hasStream', stream: mockStream })
+          );
+          modules.forEach((m) =>
+            m.onStart?.({ canvas, canvasWidth: canvas.width, canvasHeight: canvas.height })
+          );
+          modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
+
+          const loop = () => {
+            if (!cameraLifecycle.loopFrozen) {
+              modules.forEach((m) => m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'NORMAL' } } }));
+              modules.forEach((m) => m.onRender?.());
+            }
+            rafId = window.requestAnimationFrame(loop);
+          };
+          rafId = window.requestAnimationFrame(loop);
+        },
+        stop: () => {
+          cameraLifecycle.stopCount += 1;
+          window.cancelAnimationFrame(rafId);
+          modules.forEach((m) => m.onDetach?.());
+          threeScene = null;
+        },
+      };
+    });
+
+    await page.goto(`/hunt/${mockHuntId}/play`);
+    await expect(page.getByTestId('ar-join-screen')).toBeVisible();
+    await page.getByTestId('ar-join-name').fill('Sleeper');
+    await page.getByTestId('ar-join-phone').fill('5552223333');
+    await page.getByTestId('ar-join-live-btn').click();
+    await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+    await expect(page.getByTestId('ar-provider-badge')).toContainText('6DoF SLAM');
+
+    // Save session token and initial canvas reference to prove zero page reload + fresh WebGL canvas
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      w.__noReloadToken = 'camera-recovery-session';
+      w.__initialCanvas = document.querySelector('canvas.ar-canvas');
+    });
+
+    // Scenario 1: Screen turns off -> OS kills camera stream track -> Screen turns back on
+    await page.evaluate(() => {
+      const driver = (
+        window as unknown as Record<string, Record<string, () => void>>
+      ).__cameraRecoveryDriver;
+      driver.simulateScreenOffWithEndedTrack();
+      driver.simulateScreenOn();
+    });
+
+    // Front-and-center "Camera Feed Paused" prompt appears automatically
+    await expect(page.getByTestId('ar-camera-frozen-banner')).toBeVisible({ timeout: 3000 });
+    await page.getByTestId('ar-reload-camera-btn').click();
+
+    // Banner clears, XR8 stopped & restarted cleanly on a fresh <canvas>, zero page reload
+    await expect(page.getByTestId('ar-camera-frozen-banner')).toBeHidden({ timeout: 4000 });
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const w = window as unknown as Record<string, unknown>;
+            const driver = w.__cameraRecoveryDriver as {
+              getStats: () => { runCount: number; stopCount: number };
+            };
+            const currentCanvas = document.querySelector('canvas.ar-canvas');
+            return {
+              ...driver.getStats(),
+              canvasReplaced: currentCanvas !== null && currentCanvas !== w.__initialCanvas,
+              token: w.__noReloadToken,
+            };
+          }),
+        { timeout: 5000 }
+      )
+      .toEqual({
+        runCount: 2,
+        stopCount: 1,
+        canvasReplaced: true,
+        token: 'camera-recovery-session',
+      });
+
+    // Scenario 2: Screen turns off -> render loop freezes completely -> Screen turns back on
+    await page.evaluate(() => {
+      const driver = (
+        window as unknown as Record<string, Record<string, () => void>>
+      ).__cameraRecoveryDriver;
+      driver.simulateScreenOffWithFrozenLoop();
+      driver.simulateScreenOn();
+    });
+
+    // Resume watchdog detects stalled frames within ~1.2s and shows front-and-center reload prompt
+    await expect(page.getByTestId('ar-camera-frozen-banner')).toBeVisible({ timeout: 4000 });
+    await page.getByTestId('ar-reload-camera-btn').click();
+    await expect(page.getByTestId('ar-camera-frozen-banner')).toBeHidden({ timeout: 4000 });
+
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const driver = (
+              window as unknown as Record<
+                string,
+                { getStats: () => { runCount: number; stopCount: number } }
+              >
+            ).__cameraRecoveryDriver;
+            return driver.getStats();
+          }),
+        { timeout: 5000 }
+      )
+      .toEqual({ runCount: 3, stopCount: 2 });
+
+    await context.close();
+  });
+
+  test('/hunt/[huntId]/play requests geolocation synchronously inside iOS Safari user gesture, falls back to indoor Wi-Fi location on high-accuracy timeout, and recovers from blocked GPS via HUD button', async ({
+    browser,
+  }) => {
+    const mockHuntId = 'e19fcaed-2287-4ff9-b8ab-e2b6a6f06b3a';
+    const mockUserId = '88888888-8888-4888-8888-888888888888';
+
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 700 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+
+    await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 200, json: [] });
+        return;
+      }
+      await route.fulfill({ status: 201, json: { message: 'Registered', userId: mockUserId } });
+    });
+
+    await page.route(new RegExp(`/api/client/hunts/${mockHuntId}(\\?|$)`), async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: {
+          id: mockHuntId,
+          name: 'Home Test',
+          type: 'geolocation',
+          proximityRadiusFt: null,
+          isCompleted: false,
+          winnerId: null,
+          creator: { id: 'host-home', name: 'Host' },
+          participants: [],
+          pins: [
+            {
+              id: '5a81d1aa-8de8-417a-bd62-427b1290e583',
+              order: 0,
+              lat: 35.67205732053008,
+              lng: -78.7517986815747,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+            {
+              id: 'd3a394f3-b93c-4bdb-8f2e-c0b9f99b3392',
+              order: 1,
+              lat: 35.67207093890904,
+              lng: -78.75178325887286,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+            {
+              id: 'c124e515-a6ed-4a9e-aff2-3e1160b50715',
+              order: 2,
+              lat: 35.67206004420605,
+              lng: -78.75175844843947,
+              objectType: 'giftCard',
+              collectedByUserId: null,
+            },
+            {
+              id: '7ed3da2c-325b-401d-9879-96db13710615',
+              order: 3,
+              lat: 35.67205132844256,
+              lng: -78.75174704905116,
+              objectType: 'giftCard',
+              collectedByUserId: null,
+            },
+            {
+              id: 'c2aab069-2369-4598-821f-5353c2b76bf2',
+              order: 4,
+              lat: 35.6721390307691,
+              lng: -78.75173564966285,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+          ],
+        },
+      });
+    });
+
+    await page.route(
+      new RegExp(`/api/client/hunts/${mockHuntId}/participants`),
+      async (route) => {
+        await route.fulfill({
+          status: 201,
+          json: { message: 'Joined', participationId: 'part-home-1' },
+        });
+      }
+    );
+
+    // Faithful iOS Safari permission model:
+    //  1. Geolocation called BEFORE any user click is blocked (code 1).
+    //  2. Calling DeviceOrientationEvent.requestPermission() consumes transient user gesture
+    //     on its async resolution — so if Geolocation is called AFTER awaiting orientation
+    //     permission, iOS Safari blocks Geolocation!
+    //  3. Indoors: enableHighAccuracy:true times out (code 3), while enableHighAccuracy:false
+    //     succeeds with a Wi-Fi/cell fix!
+    await page.addInitScript(() => {
+      let inSyncUserTap = false;
+      let blockGpsTemporarily = true; // Start blocked on initial tap to test HUD recovery button too!
+      const callLog: Array<{ api: string; inSyncUserTap: boolean; highAccuracy?: boolean }> = [];
+
+      window.addEventListener(
+        'click',
+        () => {
+          inSyncUserTap = true;
+          // Transient user activation lasts for the current click event dispatch turn
+          // (and expires before any async network/timer callback resolves)
+          window.setTimeout(() => {
+            inSyncUserTap = false;
+          }, 0);
+        },
+        true
+      );
+
+      // Simulate iOS 13+ DeviceOrientationEvent & DeviceMotionEvent async permission dialogs
+      const doe = window.DeviceOrientationEvent as unknown as Record<string, unknown>;
+      if (doe) {
+        doe.requestPermission = () => {
+          callLog.push({ api: 'DeviceOrientation.requestPermission', inSyncUserTap });
+          return new Promise<'granted' | 'denied'>((resolve) => {
+            window.setTimeout(() => resolve(inSyncUserTap ? 'granted' : 'denied'), 25);
+          });
+        };
+      }
+      const dme = window.DeviceMotionEvent as unknown as Record<string, unknown>;
+      if (dme) {
+        dme.requestPermission = () => {
+          callLog.push({ api: 'DeviceMotion.requestPermission', inSyncUserTap });
+          return new Promise<'granted' | 'denied'>((resolve) => {
+            window.setTimeout(() => resolve('granted'), 25);
+          });
+        };
+      }
+
+      const makeGeoError = (code: number, message: string): GeolocationPositionError =>
+        ({
+          code,
+          message,
+          PERMISSION_DENIED: 1,
+          POSITION_UNAVAILABLE: 2,
+          TIMEOUT: 3,
+        }) as GeolocationPositionError;
+
+      const makeIndoorWifiPos = (): GeolocationPosition =>
+        ({
+          coords: {
+            latitude: 35.672,
+            longitude: -78.7518,
+            accuracy: 28,
+            altitude: null,
+            altitudeAccuracy: null,
+            heading: null,
+            speed: null,
+            toJSON: () => ({}),
+          },
+          timestamp: Date.now(),
+          toJSON: () => ({}),
+        }) as GeolocationPosition;
+
+      let gpsGrantedOnce = false;
+      let nextWatchId = 1;
+
+      Object.defineProperty(navigator, 'geolocation', {
+        configurable: true,
+        value: {
+          watchPosition: (
+            _success: PositionCallback,
+            error?: PositionErrorCallback,
+            options?: PositionOptions
+          ) => {
+            const id = nextWatchId++;
+            const allowed = (inSyncUserTap || gpsGrantedOnce) && !blockGpsTemporarily;
+            callLog.push({
+              api: 'geolocation.watchPosition',
+              inSyncUserTap,
+              highAccuracy: Boolean(options?.enableHighAccuracy),
+            });
+            if (!allowed) {
+              window.setTimeout(() => error?.(makeGeoError(1, 'User denied Geolocation')), 15);
+              return id;
+            }
+            gpsGrantedOnce = true;
+            // Indoors: high-accuracy satellite lock times out!
+            window.setTimeout(() => error?.(makeGeoError(3, 'Indoor GPS timeout')), 30);
+            return id;
+          },
+          clearWatch: () => {},
+          getCurrentPosition: (
+            success: PositionCallback,
+            error?: PositionErrorCallback,
+            options?: PositionOptions
+          ) => {
+            const highAcc = Boolean(options?.enableHighAccuracy);
+            const allowed = (inSyncUserTap || gpsGrantedOnce) && !blockGpsTemporarily;
+            callLog.push({
+              api: 'geolocation.getCurrentPosition',
+              inSyncUserTap,
+              highAccuracy: highAcc,
+            });
+            if (!allowed) {
+              window.setTimeout(() => error?.(makeGeoError(1, 'User denied Geolocation')), 15);
+              return;
+            }
+            gpsGrantedOnce = true;
+            if (highAcc) {
+              // Indoors: high-accuracy satellite lock times out -> SensorHub must fall back to coarse Wi-Fi!
+              window.setTimeout(() => error?.(makeGeoError(3, 'Indoor GPS timeout')), 25);
+            } else {
+              window.setTimeout(() => success(makeIndoorWifiPos()), 20);
+            }
+          },
+        },
+      });
+
+      (window as unknown as Record<string, unknown>).__iosGeoTest = {
+        getCallLog: () => callLog,
+        allowUserToGrantGpsOnNextTap: () => {
+          blockGpsTemporarily = false;
+        },
+      };
+
+      // Minimal XR8 stub
+      type PipelineMod = {
+        name: string;
+        onAttach?: (args: { GLctx: WebGL2RenderingContext | null }) => void;
+        onStart?: (args: {
+          canvas: HTMLCanvasElement;
+          canvasWidth: number;
+          canvasHeight: number;
+        }) => void;
+        onUpdate?: (frame: { processCpuResult: { reality: { trackingStatus: string } } }) => void;
+        onRender?: () => void;
+        onDetach?: () => void;
+      };
+      let modules: PipelineMod[] = [];
+      let rafId = 0;
+      let threeScene: {
+        scene: unknown;
+        camera: unknown;
+        renderer: {
+          toneMapping: number;
+          toneMappingExposure: number;
+          setSize: (w: number, h: number) => void;
+          setRenderTarget: (rt: unknown) => void;
+        };
+      } | null = null;
+
+      (window as unknown as Record<string, unknown>).XR8 = {
+        loadChunk: async () => {},
+        XrConfig: { device: () => ({ ANY: 'any', MOBILE: 'mobile' }) },
+        XrController: {
+          configure: () => {},
+          updateCameraProjectionMatrix: () => {},
+          recenter: () => {},
+          pipelineModule: () => ({ name: 'reality' }),
+        },
+        GlTextureRenderer: {
+          pipelineModule: () => ({ name: 'gltexturerenderer', onRender: () => {} }),
+        },
+        Threejs: {
+          xrScene: () => threeScene,
+          pipelineModule: () => ({
+            name: 'threejsrenderer',
+            onStart: ({
+              canvas,
+              canvasWidth,
+              canvasHeight,
+            }: {
+              canvas: HTMLCanvasElement;
+              canvasWidth: number;
+              canvasHeight: number;
+            }) => {
+              const THREE = (
+                window as unknown as Record<
+                  string,
+                  Record<string, new (...args: unknown[]) => unknown>
+                >
+              ).THREE;
+              const scene = new THREE.Scene();
+              const camera = new THREE.PerspectiveCamera(60, canvasWidth / canvasHeight, 0.05, 500);
+              const renderer = {
+                toneMapping: 0,
+                toneMappingExposure: 1,
+                setSize: (w: number, h: number) => {
+                  canvas.width = w;
+                  canvas.height = h;
+                },
+                setRenderTarget: () => {},
+              };
+              renderer.setSize(canvasWidth, canvasHeight);
+              threeScene = { scene, camera, renderer };
+            },
+          }),
+        },
+        clearCameraPipelineModules: () => {
+          modules = [];
+        },
+        addCameraPipelineModules: (next: PipelineMod[]) => {
+          modules.push(...next);
+        },
+        run: ({ canvas }: { canvas: HTMLCanvasElement }) => {
+          const fakeGl = {
+            SCISSOR_TEST: 0x0c11,
+            FRAMEBUFFER: 0x8d40,
+            COLOR_BUFFER_BIT: 0x4000,
+            isEnabled: () => false,
+            disable: () => {},
+            enable: () => {},
+            bindFramebuffer: () => {},
+            colorMask: () => {},
+            clearColor: () => {},
+            clear: () => {},
+          } as unknown as WebGL2RenderingContext;
+          modules.forEach((m) =>
+            m.onStart?.({ canvas, canvasWidth: canvas.width, canvasHeight: canvas.height })
+          );
+          modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
+          const loop = () => {
+            modules.forEach((m) => m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'NORMAL' } } }));
+            modules.forEach((m) => m.onRender?.());
+            rafId = window.requestAnimationFrame(loop);
+          };
+          rafId = window.requestAnimationFrame(loop);
+        },
+        stop: () => {
+          window.cancelAnimationFrame(rafId);
+          modules.forEach((m) => m.onDetach?.());
+          threeScene = null;
+        },
+      };
+    });
+
+    await page.goto(`/hunt/${mockHuntId}/play`);
+    await expect(page.getByTestId('ar-join-screen')).toBeVisible();
+
+    // 1. Verify NO non-gesture geolocation calls fired during page load before user tapped Join!
+    const preTapCalls = await page.evaluate(() => {
+      const h = (window as unknown as Record<string, { getCallLog: () => unknown[] }>)
+        .__iosGeoTest;
+      return h.getCallLog();
+    });
+    expect(preTapCalls).toEqual([]);
+
+    // 2. Tap Join while GPS is initially blocked -> verify ALL permission calls ran synchronously inside the user gesture!
+    await page.getByTestId('ar-join-name').fill('IndoorTester');
+    await page.getByTestId('ar-join-phone').fill('5554447777');
+    await page.getByTestId('ar-join-live-btn').click();
+    await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+
+    const postJoinCalls = await page.evaluate(() => {
+      const h = (
+        window as unknown as Record<
+          string,
+          { getCallLog: () => Array<{ api: string; inSyncUserTap: boolean }> }
+        >
+      ).__iosGeoTest;
+      return h.getCallLog();
+    });
+    expect(
+      postJoinCalls
+        .slice(0, 4)
+        .every((c) => c.inSyncUserTap === true)
+    ).toBe(true);
+
+    // 3. Instead of hanging silently on "Scanning for loot…", HUD surfaces "Tap to Enable Location"!
+    const enableBtn = page.getByTestId('ar-enable-gps-btn');
+    await expect(enableBtn).toBeVisible({ timeout: 4000 });
+    await expect(enableBtn).toContainText('Tap to Enable Location');
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS Blocked');
+
+    // 4. User enables Location and taps the on-screen "Tap to Enable Location" pill (indoors: high-accuracy times out -> coarse Wi-Fi succeeds!)
+    await page.evaluate(() => {
+      const h = (
+        window as unknown as Record<string, { allowUserToGrantGpsOnNextTap: () => void }>
+      ).__iosGeoTest;
+      h.allowUserToGrantGpsOnNextTap();
+    });
+    await enableBtn.click();
+
+    // 5. All 5 Home Test pins spawn, GPS ±28m appears, and nearby Gold Coin locks into Hold to Summon!
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS ±28m', {
+      timeout: 5000,
+    });
+    await expect(page.getByTestId('ar-summon-button')).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId('ar-focus-badge')).toContainText('Gold Coin');
+    const anchorCount = await page.evaluate(() => {
+      const dbg = (window as unknown as Record<string, { anchors?: unknown[] }>)
+        .__LOOTA_AR_DEBUG__;
+      return dbg?.anchors?.length ?? 0;
+    });
+    expect(anchorCount).toBe(5);
+
+    await context.close();
+  });
+
+  test('/hunt/[huntId]/play rejects uncalibrated relative alpha, locks True North continuously when facing West, and renders distant loot labels at readable >=24% screen width', async ({
+    browser,
+  }) => {
+    const mockHuntId = '99999999-9999-4999-8999-999999999999';
+    const mockUserId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const baseLat = 35.6721;
+    const baseLng = -78.7517;
+    // Place distant pin 65 meters (~213 ft) straight West of player!
+    const pinWestLat = baseLat;
+    const pinWestLng = baseLng - 65 / 90497;
+
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 700 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+
+    await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 200, json: [] });
+        return;
+      }
+      await route.fulfill({ status: 201, json: { message: 'Registered', userId: mockUserId } });
+    });
+
+    await page.route(new RegExp(`/api/client/hunts/${mockHuntId}(\\?|$)`), async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: {
+          id: mockHuntId,
+          name: 'True North & Far Label Drop',
+          type: 'geolocation',
+          isCompleted: false,
+          winnerId: null,
+          creator: { id: 'host-tn', name: 'Host' },
+          participants: [],
+          pins: [
+            {
+              id: 'far-west-pin',
+              order: 0,
+              lat: pinWestLat,
+              lng: pinWestLng,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+          ],
+        },
+      });
+    });
+
+    await page.route(
+      new RegExp(`/api/client/hunts/${mockHuntId}/participants`),
+      async (route) => {
+        await route.fulfill({
+          status: 201,
+          json: { message: 'Joined', participationId: 'part-tn-1' },
+        });
+      }
+    );
+
+    await page.addInitScript(
+      ({ initLat, initLng }) => {
+        Object.defineProperty(navigator, 'geolocation', {
+          configurable: true,
+          value: {
+            watchPosition: (success: PositionCallback) => {
+              window.setTimeout(() => {
+                success({
+                  coords: {
+                    latitude: initLat,
+                    longitude: initLng,
+                    accuracy: 5,
+                    altitude: null,
+                    altitudeAccuracy: null,
+                    heading: null,
+                    speed: null,
+                    toJSON: () => ({}),
+                  },
+                  timestamp: Date.now(),
+                  toJSON: () => ({}),
+                } as GeolocationPosition);
+              }, 15);
+              return 1;
+            },
+            clearWatch: () => {},
+            getCurrentPosition: (success: PositionCallback) => {
+              window.setTimeout(() => {
+                success({
+                  coords: {
+                    latitude: initLat,
+                    longitude: initLng,
+                    accuracy: 5,
+                    altitude: null,
+                    altitudeAccuracy: null,
+                    heading: null,
+                    speed: null,
+                    toJSON: () => ({}),
+                  },
+                  timestamp: Date.now(),
+                  toJSON: () => ({}),
+                } as GeolocationPosition);
+              }, 15);
+            },
+          },
+        });
+
+        let threeScene: {
+          scene: { children: Array<{ children?: Array<{ name?: string; scale?: { x: number; y: number }; visible?: boolean }> }> };
+          camera: {
+            fov: number;
+            aspect: number;
+            position: { set: (x: number, y: number, z: number) => void };
+            rotation: { order: string; set: (x: number, y: number, z: number) => void };
+            updateMatrixWorld: (force?: boolean) => void;
+          };
+          renderer: {
+            toneMapping: number;
+            toneMappingExposure: number;
+            setSize: (w: number, h: number) => void;
+            setRenderTarget: (rt: unknown) => void;
+          };
+        } | null = null;
+
+        (window as unknown as Record<string, unknown>).__trueNorthDriver = {
+          // Emit a bogus relative deviceorientation (alpha=0, absolute=false) that previously
+          // tricked the app into thinking West (where the user started) was 0° North!
+          emitRelativeZeroEvent: () => {
+            const ev = new Event('deviceorientation') as Event & {
+              alpha: number;
+              beta: number;
+              gamma: number;
+              absolute: boolean;
+            };
+            ev.alpha = 0;
+            ev.beta = 85;
+            ev.gamma = 0;
+            ev.absolute = false;
+            window.dispatchEvent(ev);
+          },
+          // Emit real True-North compass saying phone is facing West (270°)
+          emitTrueWestCompass: () => {
+            const ev = new Event('deviceorientationabsolute') as Event & {
+              alpha: number;
+              beta: number;
+              gamma: number;
+              absolute: boolean;
+            };
+            // W3C alpha = 90° -> 360 - 90 = 270° (West)
+            ev.alpha = 90;
+            ev.beta = 85;
+            ev.gamma = 0;
+            ev.absolute = true;
+            window.dispatchEvent(ev);
+          },
+          getFarLabelScreenFraction: () => {
+            if (!threeScene) return 0;
+            const cam = threeScene.camera;
+            for (const obj of threeScene.scene.children) {
+              if (!obj.children) continue;
+              // Find the Sprite child (renderOrder 20) inside the loot bundle
+              const sprite = obj.children.find(
+                (c) =>
+                  (c as unknown as { isSprite?: boolean; visible?: boolean }).isSprite &&
+                  c.visible
+              );
+              if (sprite && sprite.scale) {
+                const dist = 65;
+                const vFovRad = (cam.fov * Math.PI) / 180;
+                const visW = 2 * dist * Math.tan(vFovRad * 0.5) * cam.aspect;
+                return sprite.scale.x / visW;
+              }
+            }
+            return 0;
+          },
+        };
+
+        type PipelineMod = {
+          name: string;
+          onAttach?: (args: { GLctx: WebGL2RenderingContext | null }) => void;
+          onStart?: (args: {
+            canvas: HTMLCanvasElement;
+            canvasWidth: number;
+            canvasHeight: number;
+          }) => void;
+          onUpdate?: (frame: { processCpuResult: { reality: { trackingStatus: string } } }) => void;
+          onRender?: () => void;
+          onDetach?: () => void;
+        };
+        let modules: PipelineMod[] = [];
+        let rafId = 0;
+
+        (window as unknown as Record<string, unknown>).XR8 = {
+          loadChunk: async () => {},
+          XrConfig: { device: () => ({ ANY: 'any', MOBILE: 'mobile' }) },
+          XrController: {
+            configure: () => {},
+            updateCameraProjectionMatrix: () => {},
+            recenter: () => {},
+            pipelineModule: () => ({ name: 'reality' }),
+          },
+          GlTextureRenderer: {
+            pipelineModule: () => ({ name: 'gltexturerenderer', onRender: () => {} }),
+          },
+          Threejs: {
+            xrScene: () => threeScene,
+            pipelineModule: () => ({
+              name: 'threejsrenderer',
+              onStart: ({
+                canvas,
+                canvasWidth,
+                canvasHeight,
+              }: {
+                canvas: HTMLCanvasElement;
+                canvasWidth: number;
+                canvasHeight: number;
+              }) => {
+                const THREE = (
+                  window as unknown as Record<
+                    string,
+                    Record<string, new (...args: unknown[]) => unknown>
+                  >
+                ).THREE;
+                const scene = new THREE.Scene() as NonNullable<typeof threeScene>['scene'];
+                const camera = new THREE.PerspectiveCamera(
+                  60,
+                  canvasWidth / canvasHeight,
+                  0.05,
+                  500
+                ) as NonNullable<typeof threeScene>['camera'];
+                camera.rotation.order = 'YXZ';
+                const renderer = {
+                  toneMapping: 0,
+                  toneMappingExposure: 1,
+                  setSize: (w: number, h: number) => {
+                    canvas.width = w;
+                    canvas.height = h;
+                  },
+                  setRenderTarget: () => {},
+                };
+                renderer.setSize(canvasWidth, canvasHeight);
+                threeScene = { scene, camera, renderer };
+              },
+            }),
+          },
+          clearCameraPipelineModules: () => {
+            modules = [];
+          },
+          addCameraPipelineModules: (next: PipelineMod[]) => {
+            modules.push(...next);
+          },
+          run: ({ canvas }: { canvas: HTMLCanvasElement }) => {
+            const fakeGl = {
+              SCISSOR_TEST: 0x0c11,
+              FRAMEBUFFER: 0x8d40,
+              COLOR_BUFFER_BIT: 0x4000,
+              isEnabled: () => false,
+              disable: () => {},
+              enable: () => {},
+              bindFramebuffer: () => {},
+              colorMask: () => {},
+              clearColor: () => {},
+              clear: () => {},
+            } as unknown as WebGL2RenderingContext;
+            modules.forEach((m) =>
+              m.onStart?.({ canvas, canvasWidth: canvas.width, canvasHeight: canvas.height })
+            );
+            modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
+            const loop = () => {
+              if (threeScene) {
+                // Camera looks straight down SLAM -Z (where the user started physically facing West!)
+                threeScene.camera.position.set(0, 1.6, 0);
+                threeScene.camera.rotation.set(0, 0, 0);
+                threeScene.camera.updateMatrixWorld(true);
+              }
+              modules.forEach((m) => m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'NORMAL' } } }));
+              modules.forEach((m) => m.onRender?.());
+              rafId = window.requestAnimationFrame(loop);
+            };
+            rafId = window.requestAnimationFrame(loop);
+          },
+          stop: () => {
+            window.cancelAnimationFrame(rafId);
+            modules.forEach((m) => m.onDetach?.());
+            threeScene = null;
+          },
+        };
+      },
+      { initLat: baseLat, initLng: baseLng }
+    );
+
+    await page.goto(`/hunt/${mockHuntId}/play`);
+    await page.getByTestId('ar-join-name').fill('WestWalker');
+    await page.getByTestId('ar-join-phone').fill('5558889999');
+    await page.getByTestId('ar-join-live-btn').click();
+    await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+
+    // 1. Flood bogus relative alpha=0 events (must be completely ignored as non-True-North!)
+    await page.evaluate(() => {
+      const d = (window as unknown as Record<string, { emitRelativeZeroEvent: () => void }>)
+        .__trueNorthDriver;
+      for (let i = 0; i < 5; i++) d.emitRelativeZeroEvent();
+    });
+
+    // 2. Now emit real True-North compass saying the camera (SLAM -Z) is facing West (270°)!
+    await page.evaluate(() => {
+      const d = (window as unknown as Record<string, { emitTrueWestCompass: () => void }>)
+        .__trueNorthDriver;
+      d.emitTrueWestCompass();
+    });
+
+    // Because the user is facing West (SLAM -Z = West) and the pin is 65m West, the pin MUST
+    // lock directly in front of the camera (worldPos.x ~ 0, worldPos.z ~ -65) and its distant
+    // distance pill must be visible and occupy ~28% of the mobile viewport width (>= 100 CSS px)!
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const dbg = (
+              window as unknown as Record<
+                string,
+                {
+                  telemetry?: { yawOffsetDeg: number };
+                  anchors?: Array<{ pinId: string; worldPos: { x: number; z: number } }>;
+                }
+              >
+            ).__LOOTA_AR_DEBUG__;
+            const d = (
+              window as unknown as Record<string, { getFarLabelScreenFraction: () => number }>
+            ).__trueNorthDriver;
+            const pin = dbg?.anchors?.[0];
+            if (!pin || !dbg?.telemetry) return null;
+            return {
+              yawDeg: Math.round(dbg.telemetry.yawOffsetDeg) || 0,
+              pinX: Math.round(pin.worldPos.x) || 0,
+              pinZ: Math.round(pin.worldPos.z) || 0,
+              labelScreenWidthPct: Math.round(d.getFarLabelScreenFraction() * 100),
+            };
+          }),
+        { timeout: 4000 }
+      )
+      .toEqual({
+        yawDeg: -90,
+        pinX: 0,
+        pinZ: -65,
+        labelScreenWidthPct: 28,
       });
 
     await context.close();

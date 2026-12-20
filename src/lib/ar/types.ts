@@ -12,6 +12,14 @@ export type ARTrackingStatus =
 
 export type LootObjectType = 'coin' | 'giftCard' | 'dollarSign';
 
+export type GpsStatus =
+  | 'idle'
+  | 'requesting'
+  | 'active'
+  | 'denied'
+  | 'unavailable'
+  | 'timeout';
+
 export interface GpsFix {
   lat: number;
   lng: number;
@@ -60,6 +68,8 @@ export interface ARTelemetry {
   statusDetail: string;
   fps: number;
   gpsFix: GpsFix | null;
+  gpsStatus?: GpsStatus;
+  gpsError?: string | null;
   headingDeg: number | null;
   yawOffsetDeg: number;
   walkCalibrated: boolean;
@@ -69,18 +79,20 @@ export interface ARTelemetry {
   nearestPinId: string | null;
   nearestDistanceMeters: number | null;
   nearestBearingRad: number; // continuous relative angle for CSS rotation, +right
-  cameraYawRad: number;
   focusedPinId: string | null;
   focusedDistanceMeters: number | null;
   isSummoning: boolean;
   summonProgress: number; // 0..1
   cameraPosition: WorldVec3;
+  cameraSlamYawRad?: number;
+  manualYawOffsetDeg?: number;
   effectiveFocusRangeMeters: number;
 }
 
 export interface ARTrackingProviderCallbacks {
   onFrame: (dtSec: number, camera: THREE.PerspectiveCamera, scene: THREE.Scene) => void;
   onStatusChange?: (status: ARTrackingStatus, detail: string) => void;
+  onCameraInterrupted?: (reason: string) => void;
 }
 
 export interface ARTrackingProvider {
@@ -98,4 +110,12 @@ export interface ARTrackingProvider {
   stop(): void;
   recenter(): void;
   setSimulatorInput?(input: SimulatorInput): void;
+  isCameraHealthy?(): boolean;
+}
+
+export interface ARAlignmentController {
+  realignToMap(): Promise<{ usedFreshGps: boolean; accuracyMeters: number | null }>;
+  nudgeYawDeg(deltaDeg: number): void;
+  setManualYawOffsetDeg(offsetDeg: number): void;
+  resetManualYawOffset(): void;
 }

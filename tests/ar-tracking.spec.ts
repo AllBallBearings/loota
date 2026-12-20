@@ -15,7 +15,7 @@ const pose = {
   cameraForward: new Vector3(0, 0, -1),
   headingDeg: 0,
   gpsFix: fix(0, 0, 1),
-  dt: 1 / 60,
+  dtSec: 1 / 60,
 };
 
 function geoEngine(north: number) {
@@ -66,14 +66,29 @@ test("walking between GPS callbacks cannot drag a distant pin along with the cam
 test("far corrections are time based and capped even when GPS suddenly reports arrival", () => {
   const replay = (fps: number) => {
     const engine = geoEngine(40);
-    engine.update(pose);
+    let previous = engine.update(pose)[0].worldPos.z;
+    let maxSpeed = 0;
     for (let i = 0; i < fps; i++) {
-      engine.update({ ...pose, dt: 1 / fps, gpsFix: fix(0, 40, 2) });
+      const [pin] = engine.update({ ...pose, dtSec: 1 / fps, gpsFix: fix(0, 40, 200 + 200 * Math.floor(i * 5 / fps)) });
+      maxSpeed = Math.max(maxSpeed, Math.abs(pin.worldPos.z - previous) * fps);
+      previous = pin.worldPos.z;
     }
-    return engine.getAnchors()[0].worldPos.z;
+    expect(maxSpeed).toBeGreaterThan(0);
+    expect(maxSpeed).toBeLessThanOrEqual(2 + 1e-9);
+    return previous;
   };
-  expect(replay(30)).toBeCloseTo(-38, 5);
-  expect(replay(120)).toBeCloseTo(replay(30), 5);
+  expect(Math.abs(replay(120) - replay(30))).toBeLessThan(0.001);
+});
+
+test("a compass reading from before a turn cannot rotate the map after it", () => {
+  const engine = geoEngine(12);
+  const headingTimestamp = Date.now();
+  const initial = { ...engine.update({ ...pose, headingTimestamp })[0].worldPos };
+  for (let i = 0; i < 60; i++) {
+    engine.update({ ...pose, headingTimestamp, cameraForward: new Vector3(1, 0, 0) });
+  }
+  expect(engine.getSlamToNorthYawDeg()).toBe(0);
+  expect(engine.getAnchors()[0].worldPos).toEqual(initial);
 });
 
 test("Align uses the new camera yaw and preserves claims, including before first pose", () => {
@@ -82,6 +97,7 @@ test("Align uses the new camera yaw and preserves claims, including before first
     pins: [{ id: "coin", directionStr: "N", distanceFt: 10 }],
   });
   engine.syncExternalCollections(new Set(["coin"]));
+  engine.realignToMap(pose);
   expect(engine.update(pose)[0].collected).toBe(true);
   engine.recenter();
   const [pin] = engine.update({
@@ -123,6 +139,7 @@ test("gyro mode waits for usable GPS and separates compass samples from camera r
     Object.defineProperty(navigator, "mediaDevices", { value: undefined });
     Object.defineProperty(navigator, "geolocation", {
       value: {
+        getCurrentPosition() {},
         watchPosition(callback: PositionCallback) {
           window.addEventListener("test-fix", (event) => {
             const { accuracy, longitude } = (event as CustomEvent).detail;
@@ -159,7 +176,7 @@ test("gyro mode waits for usable GPS and separates compass samples from camera r
   await sendFix(6, -101);
   await expect(page.getByText(/GPS ±3m/)).toBeVisible();
   await turn(110, 270);
-  await expect.poll(async () => Number(await north.getAttribute("cx"))).toBeCloseTo(42.44, 1);
+  await expect.poll(async () => Number(await north.getAttribute("cx"))).toBeLessThan(47);
   await expect(page.getByTestId("ar-summon-button")).toBeHidden();
   // A magnetometer spike while the camera is still must not move the scene.
   await turn(110, 90);

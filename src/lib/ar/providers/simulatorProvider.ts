@@ -105,7 +105,7 @@ export class SimulatorProvider implements ARTrackingProvider {
     this.camera = camera;
 
     // Seed initial virtual GPS right at origin so GeoAnchorEngine initializes immediately
-    this.sensorHub.injectVirtualGpsFix({
+    this.sensorHub.setSimulatorPose({
       lat: this.originLatLng.lat,
       lng: this.originLatLng.lng,
       accuracy: 3.0,
@@ -144,7 +144,7 @@ export class SimulatorProvider implements ARTrackingProvider {
           this.camPos.x,
           -this.camPos.z
         );
-        this.sensorHub.injectVirtualGpsFix({
+        this.sensorHub.setSimulatorPose({
           lat: virtualGps.lat,
           lng: virtualGps.lng,
           accuracy: 3.0,
