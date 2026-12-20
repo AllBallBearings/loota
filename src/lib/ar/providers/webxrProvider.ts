@@ -28,7 +28,7 @@ export class WebXRProvider implements ARTrackingProvider {
   }): Promise<void> {
     const { container, canvas, callbacks, onSceneReady } = params;
 
-    if (!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-ar'))) {
+    if (!navigator.xr) {
       throw new Error('WebXR immersive-ar is not supported on this device');
     }
 
@@ -79,6 +79,10 @@ export class WebXRProvider implements ARTrackingProvider {
     };
 
     const session = await navigator.xr.requestSession('immersive-ar', sessionInit);
+    if (this.stopRequested) {
+      await session.end();
+      return;
+    }
     this.session = session;
     session.addEventListener('end', () => {
       this.session = null;
@@ -89,15 +93,24 @@ export class WebXRProvider implements ARTrackingProvider {
     });
 
     await renderer.xr.setSession(session);
+    if (this.stopRequested) return;
     onSceneReady({ scene, camera, renderer });
     callbacks.onStatusChange?.('tracking', 'Native WebXR 6DoF active');
 
     this.lastTimeMs = performance.now();
-    renderer.setAnimationLoop((now) => {
+    renderer.setAnimationLoop((now, frame) => {
       const dt = Math.min(0.1, Math.max(0.001, (now - this.lastTimeMs) / 1000));
       this.lastTimeMs = now;
-      const xrCamera = renderer.xr.getCamera();
-      callbacks.onFrame(dt, xrCamera as unknown as THREE.PerspectiveCamera, scene);
+      const space = renderer.xr.getReferenceSpace();
+      const pose = space && frame?.getViewerPose(space);
+      if (!pose || pose.emulatedPosition) {
+        callbacks.onStatusChange?.('limited', 'Move slowly to restore tracking.');
+      } else {
+        callbacks.onStatusChange?.('tracking', 'Native WebXR 6DoF active');
+        // Three normally updates the projection inside render, after hit testing.
+        renderer.xr.updateCamera(camera);
+      }
+      callbacks.onFrame(dt, camera, scene);
       renderer.render(scene, camera);
     });
   }

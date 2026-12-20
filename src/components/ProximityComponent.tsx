@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback, useImperativeHandle, forwardRef } from 'react';
 import { Icons } from './Icons';
+import { parseDirectionStringToRadians } from '@/lib/ar/geoMath';
 
 export interface ProximityMarkerData {
   id?: string;
@@ -41,30 +42,6 @@ const normalizeMarkers = (markers: ProximityMarkerData[]): ProximityMarkerData[]
     isCollected: marker.isCollected ?? false,
     objectType: marker.objectType ?? 'coin',
   }));
-
-/**
- * Convert a Loota compass bearing (e.g. "N", "N45E", "E30S", "S15W", "W20N")
- * back into clockwise degrees from North so pins scale accurately on any screen size.
- */
-function directionToDegrees(dir: string): number | null {
-  const clean = dir.trim().toUpperCase();
-  if (clean === 'N') return 0;
-  if (clean === 'E') return 90;
-  if (clean === 'S') return 180;
-  if (clean === 'W') return 270;
-
-  const match = /^([NESW])(\d+(?:\.\d+)?)([NESW])$/.exec(clean);
-  if (!match) return null;
-  const [, start, degStr, end] = match;
-  const deg = parseFloat(degStr);
-  if (Number.isNaN(deg)) return null;
-
-  if (start === 'N' && end === 'E') return deg;
-  if (start === 'E' && end === 'S') return 90 + deg;
-  if (start === 'S' && end === 'W') return 180 + deg;
-  if (start === 'W' && end === 'N') return 270 + deg;
-  return null;
-}
 
 function formatBearing(angleDeg: number): string {
   if (angleDeg === 0 || angleDeg === 360) return 'N';
@@ -310,13 +287,12 @@ const ProximityComponent = forwardRef<ProximityComponentRef, ProximityComponentP
 
             {/* Placed loot markers */}
             {markers.map((marker, idx) => {
-              const deg = directionToDegrees(marker.directionStr);
+              const rad = parseDirectionStringToRadians(marker.directionStr);
               let leftPct = 50;
               let topPct = 50;
 
-              if (deg !== null && proximityRadiusFt > 0) {
+              if (rad !== null && proximityRadiusFt > 0) {
                 const ratio = Math.min(1, Math.max(0, marker.distanceFt / proximityRadiusFt));
-                const rad = (deg * Math.PI) / 180;
                 leftPct = 50 + Math.sin(rad) * ratio * 48;
                 topPct = 50 - Math.cos(rad) * ratio * 48;
               }

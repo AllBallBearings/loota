@@ -473,6 +473,7 @@ test.describe('GeoAnchorEngine & SensorHub Spatial Stability Under Continuous GP
     // and then continuous magnetometer settles to true 270° (West). Verify it converges in <= 1.2s
     // while standing completely still!
     const engine2 = new GeoAnchorEngine(makeGeoHunt());
+    const startTime = Date.now();
     engine2.update({
       cameraPosition: camPos,
       cameraForward: camFwd,
@@ -480,7 +481,7 @@ test.describe('GeoAnchorEngine & SensorHub Spatial Stability Under Continuous GP
       rawGpsFix: hub.getLatestRawGpsFix(),
       headingDeg: 0, // Bad initial reading claiming West is North!
       headingAccuracyDeg: 25,
-      headingTimestamp: Date.now(),
+      headingTimestamp: startTime,
       dtSec: 1 / 60,
     });
     expect(Math.round(engine2.getSlamToNorthYawDeg())).toBe(0);
@@ -495,7 +496,7 @@ test.describe('GeoAnchorEngine & SensorHub Spatial Stability Under Continuous GP
         rawGpsFix: hub.getLatestRawGpsFix(),
         headingDeg: 270,
         headingAccuracyDeg: 14,
-        headingTimestamp: Date.now(),
+        headingTimestamp: startTime + (f + 1) * 1000 / 60,
         dtSec: 1 / 60,
       });
     }

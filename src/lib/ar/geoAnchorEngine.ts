@@ -50,6 +50,8 @@ export class GeoAnchorEngine {
 
   // Rigid SE(2) world frame mapping WGS84 (originGps) <-> SLAM (originSlam, slamToNorthYawRad)
   private originGps: GpsFix | null = null;
+  private collectedIds = new Set<string>();
+  private placementAge = 0;
   private latestGps: GpsFix | null = null;
   private originCameraPos = new THREE.Vector3(0, 0, 0);
   private baseHoverY = 0;
@@ -91,14 +93,14 @@ export class GeoAnchorEngine {
   }
 
   public syncExternalCollections(collectedPinIds: Set<string>): void {
-    for (const [pinId, anchor] of this.anchors.entries()) {
-      if (collectedPinIds.has(pinId)) {
-        anchor.collected = true;
-      }
+    this.collectedIds = new Set(collectedPinIds);
+    for (const anchor of this.anchors.values()) {
+      anchor.collected = this.collectedIds.has(anchor.pinId) || Boolean(anchor.rawPin.collectedByUserId);
     }
   }
 
   public markCollected(pinId: string): void {
+    this.collectedIds.add(pinId);
     const anchor = this.anchors.get(pinId);
     if (anchor) anchor.collected = true;
   }
@@ -144,6 +146,16 @@ export class GeoAnchorEngine {
   ): void {
     if (this.manualYawLocked) return;
 
+    // Each compass sample belongs to the camera pose at the time it arrived.
+    // Reusing it after a turn would simulate a sustained error in north.
+    if (headingTimestamp > 0) {
+      if (headingTimestamp <= this.lastCompassTimestamp || Date.now() - headingTimestamp > 1500) return;
+      if (this.lastCompassTimestamp > 0) {
+        dtSec = Math.min(0.1, (headingTimestamp - this.lastCompassTimestamp) / 1000);
+      }
+      this.lastCompassTimestamp = headingTimestamp;
+    }
+
     const targetSlamYaw = normalizeAngleRad(degreesToRadians(headingDeg) - cameraSlamYaw);
 
     const oldYawSnapshot = this.prevCameraSlamYaw;
@@ -165,7 +177,6 @@ export class GeoAnchorEngine {
       const oldYaw = this.getEffectiveYawRad();
       this.baseSlamToNorthYawRad = targetSlamYaw;
       this.hasHeadingSeed = true;
-      this.lastCompassTimestamp = headingTimestamp;
       this.sustainedCompassMismatchSec = 0;
       const newYaw = this.getEffectiveYawRad();
       this.rotateWorldFrameAroundCamera(oldYaw, newYaw, cameraPosition, true);
@@ -182,12 +193,6 @@ export class GeoAnchorEngine {
     // (only apply ultra-gentle drift trim if high-accuracy compass agrees within 35°)
     const deltaRad = shortestAngleDeltaRad(this.baseSlamToNorthYawRad, targetSlamYaw);
     const absDeltaDeg = Math.abs(radiansToDegrees(deltaRad));
-
-    // Ignore stale compass readings (> 1.5s old) so frozen sensors never pull SLAM
-    if (headingTimestamp > 0 && Date.now() - headingTimestamp > 1500) {
-      return;
-    }
-    this.lastCompassTimestamp = headingTimestamp;
 
     // 3° deadband eliminates high-frequency magnetometer micro-jitter
     if (absDeltaDeg <= 3.0) {
@@ -232,8 +237,9 @@ export class GeoAnchorEngine {
     const oldYaw = this.getEffectiveYawRad();
     this.baseSlamToNorthYawRad = normalizeAngleRad(this.baseSlamToNorthYawRad + stepRad);
     const newYaw = this.getEffectiveYawRad();
-    // Snap both near & far anchors cleanly around the player while compass settles
-    this.rotateWorldFrameAroundCamera(oldYaw, newYaw, cameraPosition, true);
+    // Allow startup compass convergence. Once settled, drift correction
+    // only affects distant pins. Manual controls can always realign all pins.
+    this.rotateWorldFrameAroundCamera(oldYaw, newYaw, cameraPosition, this.placementAge < 1.25);
   }
 
   /**
@@ -258,9 +264,10 @@ export class GeoAnchorEngine {
       this.originCameraPos.x = cameraPosition.x - newPlayerXZ.x;
       this.originCameraPos.z = cameraPosition.z - newPlayerXZ.z;
 
+      // Automatic adjustments use the bounded glide in updateGeolocationAnchors.
+      if (!snapLockedPins) return;
       for (const anchor of this.anchors.values()) {
         if (anchor.collected) continue;
-        if (!snapLockedPins && anchor.phase === 'locked') continue;
         const pinLat = Number(anchor.rawPin.lat);
         const pinLng = Number(anchor.rawPin.lng);
         if (!Number.isFinite(pinLat) || !Number.isFinite(pinLng)) continue;
@@ -269,7 +276,7 @@ export class GeoAnchorEngine {
         anchor.worldPos.x = this.originCameraPos.x + xz.x;
         anchor.worldPos.z = this.originCameraPos.z + xz.z;
       }
-    } else if (this.huntType === 'proximity') {
+    } else if (this.huntType === 'proximity' && snapLockedPins) {
       // Matches eastNorthToSlamXZ(slamXZToEastNorth(rx, rz, oldYaw), newYaw)
       const delta = shortestAngleDeltaRad(oldEffectiveYawRad, newEffectiveYawRad);
       const c = Math.cos(delta);
@@ -346,6 +353,10 @@ export class GeoAnchorEngine {
       this.hasHeadingSeed = true;
     }
 
+    this.placementAge = 0;
+    this.lastCompassTimestamp = 0;
+    this.prevCameraSlamYaw = null;
+    this.turnSettleCooldownSec = this.sustainedCompassMismatchSec = 0;
     this.walkCalibrated = false;
     this.pendingLargeYawRad = null;
     this.consecutiveDriftCount = 0;
@@ -361,22 +372,12 @@ export class GeoAnchorEngine {
       this.lastProcessedGpsTimestamp = effectiveGps.timestamp;
 
       // Preserve collected states while cleanly re-anchoring every remaining pin to the map
-      const collectedIds = new Set<string>();
-      for (const [id, anchor] of this.anchors.entries()) {
-        if (anchor.collected) collectedIds.add(id);
-      }
       this.anchors.clear();
       this.initializeGeolocationAnchors(effectiveGps);
-      this.syncExternalCollections(collectedIds);
       this.hasInitializedOrigin = true;
     } else if (this.huntType === 'proximity') {
-      const collectedIds = new Set<string>();
-      for (const [id, anchor] of this.anchors.entries()) {
-        if (anchor.collected) collectedIds.add(id);
-      }
       this.anchors.clear();
       this.initializeProximityAnchors();
-      this.syncExternalCollections(collectedIds);
       this.hasInitializedOrigin = true;
     } else {
       this.anchors.clear();
@@ -386,11 +387,22 @@ export class GeoAnchorEngine {
 
   /** Backward-compatible recenter wrapper (now respects actual camera yaw cleanly). */
   public recenter(
-    cameraPos: THREE.Vector3,
-    headingDeg: number | null,
+    cameraPos?: THREE.Vector3,
+    headingDeg: number | null = null,
     cameraYawRad = 0,
     gpsFix?: GpsFix | null
   ): void {
+    if (!cameraPos) {
+      this.anchors.clear();
+      this.originGps = this.latestGps = this.walkStartGps = null;
+      this.hasInitializedOrigin = this.hasHeadingSeed = this.walkCalibrated = false;
+      this.manualYawLocked = this.hasWalkSampleSlam = false;
+      this.lastCompassTimestamp = 0;
+      this.placementAge = this.manualYawOffsetRad = this.baseSlamToNorthYawRad = 0;
+      this.pendingLargeYawRad = this.prevCameraSlamYaw = null;
+      this.consecutiveDriftCount = this.turnSettleCooldownSec = this.sustainedCompassMismatchSec = 0;
+      return;
+    }
     const fwd = new THREE.Vector3(Math.sin(cameraYawRad), 0, -Math.cos(cameraYawRad));
     this.realignToMap({
       cameraPosition: cameraPos,
@@ -425,8 +437,9 @@ export class GeoAnchorEngine {
       dtSec = 1 / 60,
     } = params;
     const cameraSlamYaw = extractCameraSlamYaw(cameraForward);
+    if (this.hasInitializedOrigin) this.placementAge += dtSec;
 
-    if (headingDeg !== null) {
+    if (headingDeg !== null && Math.hypot(cameraForward.x, cameraForward.z) > 0.25) {
       this.applyContinuousCompassFusion(
         headingDeg,
         headingAccuracyDeg,
@@ -498,17 +511,8 @@ export class GeoAnchorEngine {
         this.tryWalkTrajectoryCalibration(cameraPosition, rawGpsFix ?? gpsFix);
         this.applyBoundedGpsDriftCorrection(cameraPosition, gpsFix);
       }
-      this.updateGeolocationAnchors(cameraPosition, cameraForward, gpsFix);
-    } else {
-      for (const anchor of this.anchors.values()) {
-        if (anchor.collected) continue;
-        anchor.realDistanceMeters = Math.hypot(
-          anchor.worldPos.x - cameraPosition.x,
-          anchor.worldPos.y - cameraPosition.y,
-          anchor.worldPos.z - cameraPosition.z
-        );
-      }
     }
+    this.updateGeolocationAnchors(cameraPosition, dtSec);
 
     return Array.from(this.anchors.values());
   }
@@ -538,7 +542,7 @@ export class GeoAnchorEngine {
         worldPos,
         phase: 'locked',
         realDistanceMeters: en.distance,
-        collected: Boolean(pin.collectedByUserId),
+        collected: this.collectedIds.has(pin.id) || Boolean(pin.collectedByUserId),
         label: `#${(pin.order ?? idx) + 1} · ${dirStr}`,
         rawPin: pin,
       });
@@ -550,6 +554,7 @@ export class GeoAnchorEngine {
     const yaw = this.getEffectiveYawRad();
 
     this.pins.forEach((pin, idx) => {
+      if (pin.lat == null || pin.lng == null) return;
       const lat = Number(pin.lat);
       const lng = Number(pin.lng);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
@@ -571,7 +576,7 @@ export class GeoAnchorEngine {
         worldPos,
         phase: isNear ? 'locked' : 'far',
         realDistanceMeters: en.distance,
-        collected: Boolean(pin.collectedByUserId),
+        collected: this.collectedIds.has(pin.id) || Boolean(pin.collectedByUserId),
         label: `#${(pin.order ?? idx) + 1}`,
         rawPin: pin,
       });
@@ -726,117 +731,30 @@ export class GeoAnchorEngine {
     this.originCameraPos.z -= shiftXZ.z;
   }
 
-  private updateGeolocationAnchors(
-    cameraPosition: THREE.Vector3,
-    cameraForward: THREE.Vector3,
-    gpsFix: GpsFix
-  ): void {
+  private updateGeolocationAnchors(cameraPosition: THREE.Vector3, dtSec: number): void {
     if (!this.originGps) return;
-
-    const {
-      localLockRadiusMeters,
-      offscreenNudgeMinDeltaMeters,
-      offscreenNudgeFactor,
-      guaranteedDiscoveryMinRadiusMeters,
-      guaranteedDiscoverySpawnDistanceMeters,
-    } = AR_GAMEPLAY_CONFIG.tracking;
-
     const yaw = this.getEffectiveYawRad();
-    const flatForward = new THREE.Vector3(cameraForward.x, 0, cameraForward.z);
-    if (flatForward.lengthSq() > 1e-4) flatForward.normalize();
-
+    const blend = 1 - Math.exp(-dtSec / 1.5);
     for (const anchor of this.anchors.values()) {
       if (anchor.collected) continue;
-
-      const pinLat = Number(anchor.rawPin.lat);
-      const pinLng = Number(anchor.rawPin.lng);
-      if (!Number.isFinite(pinLat) || !Number.isFinite(pinLng)) continue;
-
-      // Rigid world-frame position of this pin (rock-solid across GPS ticks!)
-      const pinFromOriginEN = gpsDeltaToEastNorthMeters(this.originGps, {
-        lat: pinLat,
-        lng: pinLng,
-      });
-      const pinFromOriginXZ = eastNorthToSlamXZ(
-        pinFromOriginEN.east,
-        pinFromOriginEN.north,
-        yaw
-      );
-      const rigidWorldX = this.originCameraPos.x + pinFromOriginXZ.x;
-      const rigidWorldZ = this.originCameraPos.z + pinFromOriginXZ.z;
-
-      const slamDist = Math.hypot(
-        anchor.worldPos.x - cameraPosition.x,
-        anchor.worldPos.y - cameraPosition.y,
-        anchor.worldPos.z - cameraPosition.z
-      );
-
+      const pos = anchor.worldPos;
       if (anchor.phase === 'far') {
-        // Gently follow only the rigid world frame (never noisy raw GPS!)
-        anchor.worldPos.x += (rigidWorldX - anchor.worldPos.x) * 0.08;
-        anchor.worldPos.z += (rigidWorldZ - anchor.worldPos.z) * 0.08;
-        anchor.worldPos.y = this.baseHoverY;
-        anchor.realDistanceMeters = Math.hypot(
-          anchor.worldPos.x - cameraPosition.x,
-          anchor.worldPos.y - cameraPosition.y,
-          anchor.worldPos.z - cameraPosition.z
-        );
-
-        // Transition to LOCAL LOCK once within discovery radius in SLAM space
-        if (anchor.realDistanceMeters <= localLockRadiusMeters) {
+        const en = gpsDeltaToEastNorthMeters(this.originGps, {
+          lat: Number(anchor.rawPin.lat),
+          lng: Number(anchor.rawPin.lng),
+        });
+        const offset = eastNorthToSlamXZ(en.east, en.north, yaw);
+        const dx = this.originCameraPos.x + offset.x - pos.x;
+        const dz = this.originCameraPos.z + offset.z - pos.z;
+        const gain = Math.min(blend, 2 * dtSec / Math.max(0.001, Math.hypot(dx, dz)));
+        pos.x += dx * gain;
+        pos.z += dz * gain;
+        if (Math.hypot(pos.x - cameraPosition.x, pos.z - cameraPosition.z)
+            <= AR_GAMEPLAY_CONFIG.tracking.localLockRadiusMeters) {
           anchor.phase = 'locked';
         }
-      } else {
-        // LOCKED IN 6DoF SLAM SPACE: live GPS jitter never jumps a visible coin!
-        anchor.realDistanceMeters = slamDist;
-
-        const toPin = new THREE.Vector3(
-          anchor.worldPos.x - cameraPosition.x,
-          0,
-          anchor.worldPos.z - cameraPosition.z
-        );
-        const toPinLen = toPin.length();
-        const isBehindCamera =
-          toPinLen > 0.5 &&
-          flatForward.lengthSq() > 0.5 &&
-          toPin.clone().normalize().dot(flatForward) < -0.25;
-
-        // 1) Gentle off-screen correction toward the rigid world frame if it drifted while behind user
-        const driftFromRigid = Math.hypot(
-          rigidWorldX - anchor.worldPos.x,
-          rigidWorldZ - anchor.worldPos.z
-        );
-        if (
-          isBehindCamera &&
-          gpsFix.accuracy <= 10 &&
-          driftFromRigid > offscreenNudgeMinDeltaMeters
-        ) {
-          anchor.worldPos.x += (rigidWorldX - anchor.worldPos.x) * offscreenNudgeFactor * 0.35;
-          anchor.worldPos.z += (rigidWorldZ - anchor.worldPos.z) * offscreenNudgeFactor * 0.35;
-        }
-
-        // 2) Uncertainty-Aware Guaranteed Discovery:
-        // Only triggers if high-confidence GPS confirms the player is standing right on the pin
-        // while SLAM still thinks it's > 16m away.
-        const liveGpsToPin = gpsDeltaToEastNorthMeters(gpsFix, { lat: pinLat, lng: pinLng });
-        const arrivalRadius = Math.max(
-          guaranteedDiscoveryMinRadiusMeters,
-          Math.min(12, gpsFix.accuracy)
-        );
-        if (
-          gpsFix.accuracy <= 12 &&
-          liveGpsToPin.distance <= arrivalRadius &&
-          slamDist > 16 &&
-          flatForward.lengthSq() > 0.5
-        ) {
-          anchor.worldPos.x =
-            cameraPosition.x + flatForward.x * guaranteedDiscoverySpawnDistanceMeters;
-          anchor.worldPos.z =
-            cameraPosition.z + flatForward.z * guaranteedDiscoverySpawnDistanceMeters;
-          anchor.worldPos.y = cameraPosition.y - 0.1;
-          anchor.realDistanceMeters = guaranteedDiscoverySpawnDistanceMeters;
-        }
       }
+      anchor.realDistanceMeters = cameraPosition.distanceTo(pos);
     }
   }
 

@@ -418,7 +418,13 @@ export default function HuntCreatorStudio() {
                           type="button"
                           className="radius-pill"
                           aria-pressed={proximityRadiusFt === opt.ft}
-                          onClick={() => setProximityRadiusFt(opt.ft)}
+                          onClick={() => {
+                            if (proximityMarkers.some((pin) => pin.distanceFt > opt.ft)) {
+                              pushToast(`Remove loot beyond ${opt.ft}ft before reducing the radius.`, 'warn');
+                              return;
+                            }
+                            setProximityRadiusFt(opt.ft);
+                          }}
                         >
                           <span className="radius-pill__ft">{opt.ft}ft</span>
                           <span className="radius-pill__tag">{opt.sub}</span>
@@ -841,6 +847,7 @@ export default function HuntCreatorStudio() {
             <div className="canvas__stage">
               <MapComponent
                 ref={mapComponentRef}
+                initialMarkers={mapMarkers}
                 onMarkersChange={setMapMarkers}
                 currentLootType={currentLootType}
                 mapView={mapView}
@@ -852,6 +859,7 @@ export default function HuntCreatorStudio() {
               <div className="canvas__proximity-frame">
                 <ProximityComponent
                   ref={proximityComponentRef}
+                  initialMarkers={proximityMarkers}
                   currentLootType={currentLootType}
                   proximityRadiusFt={proximityRadiusFt}
                   onMarkersChange={setProximityMarkers}

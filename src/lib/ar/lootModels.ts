@@ -89,7 +89,7 @@ function createFourPointStarShape(outerR: number, innerR: number): THREE.Shape {
  * Sets up bright outdoor studio lighting + synthetic environment reflections
  * so brushed metallic gold coins sparkle convincingly over live camera video.
  */
-export function setupLootLighting(scene: THREE.Scene, renderer: THREE.WebGLRenderer): void {
+export function setupLootLighting(scene: THREE.Scene, renderer: THREE.WebGLRenderer): () => void {
   const ambient = new THREE.HemisphereLight(0xfffdf8, 0x31493b, 1.35);
   scene.add(ambient);
 
@@ -134,8 +134,14 @@ export function setupLootLighting(scene: THREE.Scene, renderer: THREE.WebGLRende
     const renderTarget = pmrem.fromScene(envScene, 0.04);
     scene.environment = renderTarget.texture;
     pmrem.dispose();
+    disposeLootResources(envScene);
+    return () => {
+      scene.environment = null;
+      renderTarget.dispose();
+    };
   } catch {
     // Non-fatal on limited WebGL contexts
+    return () => {};
   }
 }
 
@@ -499,6 +505,27 @@ let sharedShadowTexture: THREE.CanvasTexture | null = null;
 let sharedGoldBeaconTexture: THREE.CanvasTexture | null = null;
 let sharedEpicBeaconTexture: THREE.CanvasTexture | null = null;
 
+// Basic materials reference shared beacon/shadow textures. Label and card
+// textures belong to the sprite or model being released.
+export function disposeLootResources(root: THREE.Object3D): void {
+  const materials = new Set<THREE.Material>();
+  const geometries = new Set<THREE.BufferGeometry>();
+  root.traverse((node) => {
+    if (node instanceof THREE.Mesh) geometries.add(node.geometry);
+    if (node instanceof THREE.Mesh || node instanceof THREE.Sprite) {
+      const list = Array.isArray(node.material) ? node.material : [node.material];
+      for (const material of list) materials.add(material);
+    }
+  });
+  for (const geometry of geometries) geometry.dispose();
+  for (const material of materials) {
+    if (material instanceof THREE.SpriteMaterial || material instanceof THREE.MeshStandardMaterial) {
+      material.map?.dispose();
+    }
+    material.dispose();
+  }
+}
+
 /**
  * Builds the complete AR loot entity with:
  *  - Animated visual mesh (Coin or Epic Gift Card)
@@ -508,14 +535,21 @@ let sharedEpicBeaconTexture: THREE.CanvasTexture | null = null;
  */
 export function createLootEntityBundle(
   objectType: LootObjectType,
-  coinStyle: CoinStyle = 'classic'
+  coinStyle: CoinStyle,
+  templates: Map<string, THREE.Group>
 ): LootEntityBundle {
   const root = new THREE.Group();
   const isEpic = objectType === 'giftCard';
 
-  const visual = isEpic
-    ? createTrailheadGiftCardMesh()
-    : createTrailheadCoinMesh(coinStyle);
+  // Clone only transforms. Extruded geometry, materials and gift card faces
+  // are expensive to build and identical for every pin of a given style.
+  const key = isEpic ? 'giftCard' : coinStyle;
+  let template = templates.get(key);
+  if (!template) {
+    template = isEpic ? createTrailheadGiftCardMesh() : createTrailheadCoinMesh(coinStyle);
+    templates.set(key, template);
+  }
+  const visual = template.clone();
   root.add(visual);
 
   // Soft projected ground shadow / glow disc

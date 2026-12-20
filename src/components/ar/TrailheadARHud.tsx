@@ -221,6 +221,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                 return (
                   <circle
                     key={a.pinId}
+                    data-pin-id={a.pinId}
                     cx={cx}
                     cy={cy}
                     r={a.pinId === telemetry.focusedPinId ? 5.5 : 4.2}
@@ -247,6 +248,11 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
 
       {/* Main HUD Overlay */}
       <div id="loota-ar-hud-overlay" className="ar-hud">
+        {telemetry && telemetry.status !== 'tracking' && (
+          <div className="ar-tracking-hint" role="status" data-testid="ar-tracking-hint">
+            {telemetry.statusDetail}
+          </div>
+        )}
         {/* TOP ROW */}
         <div className="ar-hud-top">
           {/* Loot Progress Card (matches loota-mobile top-left card) */}
@@ -355,7 +361,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   ? `Manual ${formatSignedDegrees(manualYawOffsetDeg)}`
                   : telemetry.walkCalibrated
                     ? 'North Locked'
-                    : 'Compass'}
+                    : telemetry.manualNorth ? 'Manual north' : 'Compass'}
               </div>
             ) : huntType === 'geolocation' && activeMode !== 'simulator' ? (
               <button

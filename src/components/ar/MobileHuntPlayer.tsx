@@ -233,9 +233,14 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
   useEffect(() => {
     if (stage !== 'playing') return;
 
+    let cancelled = false;
+    let polling = false;
     const interval = window.setInterval(async () => {
+      if (polling) return;
       try {
+        polling = true;
         const fresh = await fetchHuntState();
+        if (cancelled) return;
         setHunt(fresh);
         const serverCollected = new Set(
           fresh.pins.filter((p) => p.collectedByUserId).map((p) => p.id)
@@ -254,10 +259,15 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         }
       } catch {
         // Non-fatal transient poll error
+      } finally {
+        polling = false;
       }
     }, AR_GAMEPLAY_CONFIG.gameplay.completionPollIntervalMs);
 
-    return () => window.clearInterval(interval);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
   }, [stage, fetchHuntState]);
 
   // Spacebar support for Hold-to-Summon in Desktop Simulator
@@ -321,6 +331,11 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
       // Refresh hunt with userId context
       const freshHunt = await fetchHuntState(player.userId);
       setHunt(freshHunt);
+      setLocalCollectedIds(new Set(freshHunt.pins.filter((p) => p.collectedByUserId).map((p) => p.id)));
+      if (freshHunt.isCompleted || (freshHunt.pins.length && freshHunt.pins.every((p) => p.collectedByUserId))) {
+        setStage('victory');
+        return;
+      }
 
       setPreferredMode(launchMode);
       setResolvedMode(launchMode);
@@ -356,6 +371,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
       const pin = hunt.pins.find((p) => p.id === pinId);
       const itemLabel = pin?.objectType === 'giftCard' ? 'Epic Gift Card' : 'Gold Coin';
 
+      let confirmed = false;
       try {
         const result = await collectPinAsWebPlayer({
           huntId: hunt.id,
@@ -363,6 +379,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           userId: playerUserId,
         });
 
+        confirmed = true;
         if (result.alreadyCollected) {
           pushToast(`Someone just grabbed that ${itemLabel}!`, 'info');
         } else {
@@ -388,7 +405,16 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         }
       } catch (err) {
         console.error('[MobileHuntPlayer] Collect failed:', err);
-        pushToast('Network hiccup saving loot — retrying sync.', 'danger');
+        if (confirmed) {
+          pushToast('Loot saved. Waiting for the leaderboard to refresh.', 'info');
+        } else {
+          setLocalCollectedIds((prev) => {
+            const next = new Set(prev);
+            next.delete(pinId);
+            return next;
+          });
+          pushToast('Could not save loot. Try collecting it again.', 'danger');
+        }
       }
     },
     [hunt, playerUserId, fetchHuntState, pushToast]
@@ -445,7 +471,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
   }, [hunt, playerUserId, playerName]);
 
   const isCurrentUserWinner = Boolean(
-    hunt && playerUserId && (hunt.winnerId === playerUserId || leaderboard[0]?.id === playerUserId)
+    hunt && playerUserId && (hunt.winnerId ?? leaderboard[0]?.id) === playerUserId
   );
 
   // ---------------- STAGE 0: ERROR / LOADING SPLASH ----------------
@@ -684,7 +710,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
               disabled={joining}
               onClick={() =>
                 handleEnterHunt(
-                  requestedModeParam ?? (envCaps?.isMobile ? '8thwall' : '8thwall')
+                  requestedModeParam ?? '8thwall'
                 )
               }
               data-testid="ar-join-live-btn"
@@ -912,6 +938,8 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         onSummonStart={() => setIsSummoning(true)}
         onSummonEnd={() => setIsSummoning(false)}
         onModeChange={(nextMode) => {
+          if (nextMode !== 'simulator') void sensorHubRef.current?.requestPermissions();
+          setIsSummoning(false);
           setPreferredMode(nextMode);
           setResolvedMode(nextMode);
         }}

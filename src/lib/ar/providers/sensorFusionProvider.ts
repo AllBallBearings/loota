@@ -1,15 +1,13 @@
 /**
  * Universal Zero-Dependency AR Fallback Provider:
  *  - Live rear-camera video feed (getUserMedia environment facing)
- *  - Gyro-First Complementary Sensor Fusion (smooth 60fps orientation with
- *    low-gain True-North magnetometer drift correction — zero compass wobble!)
+ *  - Relative camera rotation. GeoAnchorEngine applies north once at placement.
  *  - Accelerometer step-based Pedestrian Dead Reckoning (PDR) so walking forward
  *    smoothly moves the camera toward coins even without visual SLAM.
  */
 
 import * as THREE from 'three';
-import { AR_GAMEPLAY_CONFIG } from '../experienceConfig';
-import { degreesToRadians, shortestAngleDeltaRad } from '../geoMath';
+import { degreesToRadians, radiansToDegrees } from '../geoMath';
 import type { SensorHub } from '../sensorHub';
 import type { ARTrackingProvider, ARTrackingProviderCallbacks } from '../types';
 
@@ -37,6 +35,15 @@ function deviceOrientationToQuaternion(
   return out;
 }
 
+// Browser video provides dimensions but no calibrated lens intrinsics.
+// Keep the estimated long-axis FOV constant as object-fit: cover crops the feed.
+export function coveredVideoFov(width: number, height: number, videoWidth: number, videoHeight: number): number {
+  if (!videoWidth || !videoHeight) return 65;
+  const scale = Math.max(width / videoWidth, height / videoHeight);
+  const fraction = height / (scale * Math.max(videoWidth, videoHeight));
+  return 2 * radiansToDegrees(Math.atan(Math.tan(degreesToRadians(65 / 2)) * fraction));
+}
+
 export class SensorFusionProvider implements ARTrackingProvider {
   public readonly mode = 'sensor-fusion' as const;
 
@@ -59,7 +66,7 @@ export class SensorFusionProvider implements ARTrackingProvider {
   private hasQuatInit = false;
   private cameraPos = new THREE.Vector3(0, 1.6, 0);
   private targetCameraPos = new THREE.Vector3(0, 1.6, 0);
-  private yawCorrectionRad = 0;
+  private stopped = false;
 
   constructor(sensorHub: SensorHub) {
     this.sensorHub = sensorHub;
@@ -88,6 +95,11 @@ export class SensorFusionProvider implements ARTrackingProvider {
     canvas.addEventListener('webglcontextlost', onContextLost, false);
     cleanups.push(() => canvas.removeEventListener('webglcontextlost', onContextLost, false));
 
+    this.healthCleanup = () => {
+      for (const fn of cleanups) fn();
+      cleanups.length = 0;
+    };
+
     // 1. Mount rear camera feed behind the transparent WebGL canvas
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       try {
@@ -99,6 +111,10 @@ export class SensorFusionProvider implements ARTrackingProvider {
             height: { ideal: 720 },
           },
         });
+        if (this.stopped) {
+          this.stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
         for (const track of this.stream.getVideoTracks()) {
           const onEnded = () => {
             callbacks.onCameraInterrupted?.('Camera stream paused after screen lock.');
@@ -137,11 +153,7 @@ export class SensorFusionProvider implements ARTrackingProvider {
       }
     }
 
-    this.healthCleanup = () => {
-      for (const fn of cleanups) fn();
-      cleanups.length = 0;
-    };
-
+    if (this.stopped) return;
     // 2. Setup Three.js transparent overlay
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -169,7 +181,7 @@ export class SensorFusionProvider implements ARTrackingProvider {
 
     // Listen for PDR footsteps to smoothly step camera forward along horizontal gaze
     this.unsubStep = this.sensorHub.onStep((stepLenMeters) => {
-      if (!this.camera) return;
+      if (!this.camera || !this.hasQuatInit) return;
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
       fwd.y = 0;
       if (fwd.lengthSq() > 0.01) {
@@ -178,24 +190,25 @@ export class SensorFusionProvider implements ARTrackingProvider {
       }
     });
 
-    this.resizeObserver = new ResizeObserver(() => {
+    const resize = () => {
       if (!this.renderer || !this.camera) return;
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
       this.camera.aspect = w / h;
+      this.camera.fov = coveredVideoFov(w, h, this.videoEl?.videoWidth ?? 0, this.videoEl?.videoHeight ?? 0);
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h, false);
-    });
+    };
+    if (this.videoEl) this.videoEl.onresize = resize;
+    this.resizeObserver = new ResizeObserver(resize);
     this.resizeObserver.observe(container);
 
-    callbacks.onStatusChange?.('tracking', 'Camera + Gyro Sensor Fusion active');
+    callbacks.onStatusChange?.('initializing', 'Waiting for motion access. Check browser permissions.');
 
-    // 3. Render loop with gyro-first smoothing + low-gain compass correction
+    // 3. Render loop with frame-rate independent smoothing
     let lastTime = performance.now();
     this.lastFrameMs = lastTime;
     const rawQuat = new THREE.Quaternion();
-    const yawFixQuat = new THREE.Quaternion();
-    const upAxis = new THREE.Vector3(0, 1, 0);
 
     const tick = (now: number) => {
       this.rafId = window.requestAnimationFrame(tick);
@@ -212,7 +225,7 @@ export class SensorFusionProvider implements ARTrackingProvider {
         const screenAngle =
           typeof window.screen?.orientation?.angle === 'number'
             ? window.screen.orientation.angle
-            : 0;
+            : Number(window.orientation) || 0;
         deviceOrientationToQuaternion(
           orient.alpha,
           orient.beta,
@@ -221,26 +234,13 @@ export class SensorFusionProvider implements ARTrackingProvider {
           rawQuat
         );
 
-        // Low-gain True-North yaw stabilization (avoids compass jitter!)
-        const headingDeg = this.sensorHub.getSmoothedHeadingDeg();
-        if (headingDeg !== null) {
-          const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(rawQuat);
-          const currentYawFromNorth = Math.atan2(fwd.x, -fwd.z);
-          const desiredYawFromNorth = degreesToRadians(headingDeg);
-          const delta = shortestAngleDeltaRad(currentYawFromNorth, desiredYawFromNorth);
-          const blend = Math.min(1, AR_GAMEPLAY_CONFIG.tracking.compassLowGainBlendPerSec * dt * 10);
-          this.yawCorrectionRad += shortestAngleDeltaRad(this.yawCorrectionRad, -delta) * blend;
-        }
-
-        yawFixQuat.setFromAxisAngle(upAxis, this.yawCorrectionRad);
-        rawQuat.premultiply(yawFixQuat);
-
         if (!this.hasQuatInit) {
           this.smoothedQuat.copy(rawQuat);
           this.hasQuatInit = true;
+          callbacks.onStatusChange?.('tracking', 'Gyro active · walking distance estimated');
         } else {
           // High-responsiveness slerp removes high-frequency sensor chatter
-          const slerpAlpha = 1 - Math.exp(-18 * dt);
+          const slerpAlpha = 1 - Math.exp(-36 * dt);
           this.smoothedQuat.slerp(rawQuat, slerpAlpha);
         }
 
@@ -284,6 +284,7 @@ export class SensorFusionProvider implements ARTrackingProvider {
   }
 
   public stop(): void {
+    this.stopped = true;
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -299,6 +300,7 @@ export class SensorFusionProvider implements ARTrackingProvider {
       this.stream = null;
     }
     if (this.videoEl) {
+      this.videoEl.onresize = null;
       this.videoEl.remove();
       this.videoEl = null;
     }

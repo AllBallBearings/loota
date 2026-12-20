@@ -114,6 +114,7 @@ export class EighthWallProvider implements ARTrackingProvider {
   public readonly mode = '8thwall' as const;
   private xr8: XR8Global | null = null;
   private running = false;
+  private stopped = false;
   private lastFrameMs = 0;
   private contextLost = false;
   private cameraVideo: HTMLVideoElement | null = null;
@@ -208,12 +209,15 @@ export class EighthWallProvider implements ARTrackingProvider {
 
     window.THREE = THREE;
     const XR8 = await loadSelfHostedXR8();
-    this.xr8 = XR8;
+    if (this.stopped) return;
 
     if (typeof XR8.loadChunk === 'function') {
       callbacks.onStatusChange?.('initializing', 'Initializing SLAM world tracker…');
       await XR8.loadChunk('slam');
     }
+
+    if (this.stopped) return;
+    this.xr8 = XR8;
 
     // Re-sync right before XR8.run in case mobile browser bars / layout shifted during script load
     syncCanvasBuffer();
@@ -352,20 +356,30 @@ export class EighthWallProvider implements ARTrackingProvider {
 
         // Schedule a next-frame buffer check in case the viewport resized during startup
         scheduleSyncCanvasBuffer();
-        callbacks.onStatusChange?.('tracking', '6DoF SLAM active (Absolute Scale)');
+        callbacks.onStatusChange?.('initializing', 'Move slowly and aim at a textured surface.');
       },
       onCanvasSizeChange: () => {
         // XR8.Threejs.onCanvasSizeChange calls renderer.setSize(w, h) with updateStyle=true.
         // Only restore CSS 100% fill here; never mutate canvas.width/height inside this callback.
         keepCanvasCssFull();
       },
-      onUpdate: () => {
+      onUpdate: (frame?: {
+        processCpuResult?: { reality?: { trackingStatus?: string; trackingReason?: string } };
+      }) => {
         if (!this.running) return;
         const xrScene = XR8.Threejs.xrScene();
         if (!xrScene) return;
         const now = performance.now();
         const dt = Math.min(0.1, Math.max(0.001, (now - this.lastFrameMs) / 1000));
         this.lastFrameMs = now;
+        const reality = frame?.processCpuResult?.reality;
+        if (reality?.trackingStatus !== 'NORMAL') {
+          callbacks.onStatusChange?.('limited', reality?.trackingReason === 'TOO_MUCH_MOTION'
+            ? 'Slow down to restore tracking.'
+            : 'Aim at a well-lit surface with visible detail.');
+        } else {
+          callbacks.onStatusChange?.('tracking', '6DoF SLAM active (Absolute Scale)');
+        }
         if (this.cameraVideo && this.cameraVideo.currentTime !== this.lastVideoTime) {
           this.lastVideoTime = this.cameraVideo.currentTime;
           this.lastVideoAdvanceMs = now;
@@ -384,14 +398,6 @@ export class EighthWallProvider implements ARTrackingProvider {
     // Note: Do NOT add deprecated XR8.FullWindowCanvas.pipelineModule().
     // Its onAttach reparents our React <canvas> onto document.body (breaking HUD z-order)
     // and shrinks canvas.width/height to 1x CSS pixels.
-    XR8.addCameraPipelineModules([
-      preClearModule,
-      XR8.GlTextureRenderer.pipelineModule(),
-      XR8.Threejs.pipelineModule(),
-      XR8.XrController.pipelineModule(),
-      customLootaModule,
-    ]);
-
     this.running = true;
     this.contextLost = false;
 
@@ -405,12 +411,22 @@ export class EighthWallProvider implements ARTrackingProvider {
 
       const originalOnStart = customLootaModule.onStart;
       customLootaModule.onStart = () => {
-        window.clearTimeout(guard);
+        if (!this.running) return;
         originalOnStart();
-        resolve();
+        if (sceneInitialized) {
+          window.clearTimeout(guard);
+          resolve();
+        }
       };
 
       try {
+        XR8.addCameraPipelineModules([
+          preClearModule,
+          XR8.GlTextureRenderer.pipelineModule(),
+          XR8.Threejs.pipelineModule(),
+          XR8.XrController.pipelineModule(),
+          customLootaModule,
+        ]);
         XR8.run({
           canvas,
           allowedDevices: XR8.XrConfig?.device?.()?.ANY ?? 'any',
@@ -455,6 +471,7 @@ export class EighthWallProvider implements ARTrackingProvider {
   }
 
   public stop(): void {
+    this.stopped = true;
     this.running = false;
     this.resizeCleanup?.();
     this.resizeCleanup = null;

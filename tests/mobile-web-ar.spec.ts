@@ -37,6 +37,12 @@ test.describe('Loota Mobile Web AR', () => {
 
     await expect(page.getByTestId('ar-remaining-count')).toHaveText('3');
 
+    await page.getByTestId('ar-recenter-btn').click();
+    await page.getByTestId('ar-realign-snap-btn').click();
+    await page.getByRole('button', { name: 'Close alignment panel' }).click();
+    await expect(page.getByTestId('ar-collected-count')).toHaveText('0');
+    await expect(summonBtn).toBeVisible();
+
     // Open AR Tools debug drawer and verify controls
     await page.getByTestId('ar-debug-toggle').click();
     await expect(page.getByTestId('ar-debug-panel')).toBeVisible();
@@ -49,6 +55,7 @@ test.describe('Loota Mobile Web AR', () => {
     const mockPinId = '22222222-2222-4222-8222-222222222222';
     const mockUserId = '33333333-3333-4333-8333-333333333333';
     let pinCollected = false;
+    let attempts = 0;
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
       if (route.request().method() === 'GET') {
@@ -107,6 +114,10 @@ test.describe('Loota Mobile Web AR', () => {
     await page.route(
       new RegExp(`/api/client/hunts/${mockHuntId}/pins/${mockPinId}/collect`),
       async (route) => {
+        if (++attempts === 1) {
+          await route.fulfill({ status: 503, json: { message: 'Temporary failure' } });
+          return;
+        }
         pinCollected = true;
         await route.fulfill({
           status: 200,
@@ -138,6 +149,11 @@ test.describe('Loota Mobile Web AR', () => {
     // Epic Gift Card is 10 ft straight ahead — summon it to win!
     await expect(page.getByTestId('ar-summon-button')).toBeVisible({ timeout: 8000 });
     await page.keyboard.down('Space');
+    await expect(page.getByText(/Could not save loot/)).toBeVisible({ timeout: 10000 });
+    await page.keyboard.up('Space');
+    await expect(page.getByTestId('ar-remaining-count')).toHaveText('1');
+    await expect(page.getByTestId('ar-summon-button')).toBeVisible();
+    await page.keyboard.down('Space');
     await expect(page.getByTestId('ar-victory-screen')).toBeVisible({ timeout: 10000 });
     await page.keyboard.up('Space');
 
@@ -164,7 +180,7 @@ test.describe('Loota Mobile Web AR', () => {
         onAttach?: (args: { GLctx: WebGL2RenderingContext | null }) => void;
         onStart?: (args: { canvas: HTMLCanvasElement; canvasWidth: number; canvasHeight: number }) => void;
         onCanvasSizeChange?: (args: { canvasWidth: number; canvasHeight: number }) => void;
-        onUpdate?: () => void;
+        onUpdate?: (frame: { processCpuResult: { reality: { trackingStatus: string } } }) => void;
         onRender?: () => void;
         onDetach?: () => void;
       };
@@ -173,6 +189,7 @@ test.describe('Loota Mobile Web AR', () => {
         moduleNames: [] as string[],
         fullWindowCanvasUsed: false,
         preClearCount: 0,
+        trackingStatus: 'LIMITED',
         glTextureViewport: { width: 0, height: 0 },
         mutatedCanvasInsideSizeChange: false,
         runCanvasWidth: 0,
@@ -300,7 +317,8 @@ test.describe('Loota Mobile Web AR', () => {
               lastTrackedW = activeCanvas.width;
               lastTrackedH = activeCanvas.height;
             }
-            modules.forEach((m) => m.onUpdate?.());
+            const reality = { trackingStatus: state.trackingStatus };
+            modules.forEach((m) => m.onUpdate?.({ processCpuResult: { reality } }));
             modules.forEach((m) => m.onRender?.());
             rafId = window.requestAnimationFrame(loop);
           };
@@ -319,6 +337,43 @@ test.describe('Loota Mobile Web AR', () => {
     await page.getByTestId('ar-lab-launch-8thwall').click();
     await expect(page.getByTestId('ar-lab-active')).toBeVisible();
     await expect(page.getByTestId('ar-provider-badge')).toContainText('6DoF SLAM');
+    const setTracking = (status: string) => page.evaluate((trackingStatus) => {
+      (window as unknown as { __xr8TestState: { trackingStatus: string } }).__xr8TestState.trackingStatus = trackingStatus;
+    }, status);
+    await expect(page.getByTestId('ar-tracking-hint')).toContainText('well-lit');
+    await expect(page.locator('[data-pin-id]')).toHaveCount(0);
+    await setTracking('NORMAL');
+    await expect(page.getByTestId('ar-summon-button')).toBeVisible();
+    // Check the actual Three.js model, including its idle rotation, while
+    // the player sidesteps and turns away. The radar should change, not the pin.
+    const readCoin = () => page.evaluate(() => {
+      const { scene } = window.XR8!.Threejs.xrScene();
+      const coin = scene.getObjectByName('trailhead_coin')!;
+      return { position: coin.parent!.position.toArray(), yaw: coin.rotation.y };
+    });
+    const before = await readCoin();
+    await page.evaluate(() => {
+      const { camera } = window.XR8!.Threejs.xrScene();
+      camera.position.x = 1;
+      camera.rotation.y = -Math.PI / 2;
+    });
+    await expect(page.getByTestId('ar-summon-button')).toBeHidden();
+    expect(await readCoin()).toEqual(before);
+    await page.evaluate(() => {
+      const { camera } = window.XR8!.Threejs.xrScene();
+      camera.position.x = 0;
+      camera.rotation.y = 0;
+    });
+    await expect(page.getByTestId('ar-summon-button')).toBeVisible();
+    await page.keyboard.down('Space');
+    await expect(page.getByText('Pulling In…')).toBeVisible();
+    await setTracking('LIMITED');
+    await expect(page.getByTestId('ar-tracking-hint')).toBeVisible();
+    await expect(page.getByTestId('ar-summon-button')).toBeHidden();
+    await page.keyboard.up('Space');
+    await setTracking('NORMAL');
+    await expect(page.getByTestId('ar-summon-button')).toBeVisible();
+    await expect(page.getByTestId('ar-collected-count')).toHaveText('0');
     await expect
       .poll(
         async () =>
@@ -607,7 +662,7 @@ test.describe('Loota Mobile Web AR', () => {
             canvasWidth: number;
             canvasHeight: number;
           }) => void;
-          onUpdate?: () => void;
+          onUpdate?: (frame: { processCpuResult: { reality: { trackingStatus: string } } }) => void;
           onRender?: () => void;
           onDetach?: () => void;
         };
@@ -714,7 +769,7 @@ test.describe('Loota Mobile Web AR', () => {
                 threeScene.camera.rotation.set(0, -camPose.yawRad, 0);
                 threeScene.camera.updateMatrixWorld(true);
               }
-              modules.forEach((m) => m.onUpdate?.());
+              modules.forEach((m) => m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'NORMAL' } } }));
               modules.forEach((m) => m.onRender?.());
               rafId = window.requestAnimationFrame(loop);
             };
@@ -991,7 +1046,7 @@ test.describe('Loota Mobile Web AR', () => {
           stream?: MediaStream;
           video?: HTMLVideoElement;
         }) => void;
-        onUpdate?: () => void;
+        onUpdate?: (frame: { processCpuResult: { reality: { trackingStatus: string } } }) => void;
         onRender?: () => void;
         onDetach?: () => void;
       };
@@ -1132,7 +1187,7 @@ test.describe('Loota Mobile Web AR', () => {
 
           const loop = () => {
             if (!cameraLifecycle.loopFrozen) {
-              modules.forEach((m) => m.onUpdate?.());
+              modules.forEach((m) => m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'NORMAL' } } }));
               modules.forEach((m) => m.onRender?.());
             }
             rafId = window.requestAnimationFrame(loop);
@@ -1466,7 +1521,7 @@ test.describe('Loota Mobile Web AR', () => {
           canvasWidth: number;
           canvasHeight: number;
         }) => void;
-        onUpdate?: () => void;
+        onUpdate?: (frame: { processCpuResult: { reality: { trackingStatus: string } } }) => void;
         onRender?: () => void;
         onDetach?: () => void;
       };
@@ -1554,7 +1609,7 @@ test.describe('Loota Mobile Web AR', () => {
           );
           modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
           const loop = () => {
-            modules.forEach((m) => m.onUpdate?.());
+            modules.forEach((m) => m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'NORMAL' } } }));
             modules.forEach((m) => m.onRender?.());
             rafId = window.requestAnimationFrame(loop);
           };
@@ -1817,7 +1872,7 @@ test.describe('Loota Mobile Web AR', () => {
             canvasWidth: number;
             canvasHeight: number;
           }) => void;
-          onUpdate?: () => void;
+          onUpdate?: (frame: { processCpuResult: { reality: { trackingStatus: string } } }) => void;
           onRender?: () => void;
           onDetach?: () => void;
         };
@@ -1907,7 +1962,7 @@ test.describe('Loota Mobile Web AR', () => {
                 threeScene.camera.rotation.set(0, 0, 0);
                 threeScene.camera.updateMatrixWorld(true);
               }
-              modules.forEach((m) => m.onUpdate?.());
+              modules.forEach((m) => m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'NORMAL' } } }));
               modules.forEach((m) => m.onRender?.());
               rafId = window.requestAnimationFrame(loop);
             };

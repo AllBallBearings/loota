@@ -11,6 +11,7 @@
 import { AR_GAMEPLAY_CONFIG } from './experienceConfig';
 import {
   circularMeanRad,
+  gpsDeltaToEastNorthMeters,
   degreesToRadians,
   normalizeCompassDeg,
   radiansToDegrees,
@@ -111,6 +112,7 @@ export async function detectEnvironmentCapabilities(): Promise<EnvironmentCapabi
 export class SensorHub {
   private gpsWatchId: number | null = null;
   private gpsBuffer: GpsFix[] = [];
+  private pendingJump: GpsFix | null = null;
   private latestGpsFix: GpsFix | null = null;
   private weightedGpsFix: GpsFix | null = null;
   private gpsStatus: GpsStatus = 'idle';
@@ -325,77 +327,69 @@ export class SensorHub {
     return true;
   }
 
-  /** Allows Simulator mode to inject virtual GPS positions cleanly */
+  /** Replay sensor traces through the same filters as live GPS. */
   public injectVirtualGpsFix(fix: GpsFix): void {
     this.ingestGpsFix(fix);
   }
 
-  private ingestGpsFix(fix: GpsFix): void {
+  public setSimulatorPose(fix: GpsFix): void {
+    this.latestGpsFix = fix;
     this.gpsStatus = 'active';
-    this.gpsErrorMessage = null;
-    const refTime = fix.timestamp || Date.now();
-    const maxAcceptable = AR_GAMEPLAY_CONFIG.tracking.gpsMaxAcceptableAccuracyMeters;
+    // Synthetic poses are exact, including the jump back to the start on Align.
+    this.weightedGpsFix = fix;
+    for (const listener of this.gpsListeners) listener(fix);
+  }
 
-    // Reject physically impossible single-fix GPS teleports (> 12 m/s and > max(15m, accuracy))
-    // unless our buffer is empty or the last fix is stale (> 12s old).
-    if (this.latestGpsFix && this.gpsBuffer.length > 0) {
-      const dtSec = Math.max(0.05, (refTime - this.latestGpsFix.timestamp) / 1000);
-      if (dtSec < 12) {
-        const latRad = degreesToRadians(this.latestGpsFix.lat);
-        const mPerLat = 111132.92 - 559.82 * Math.cos(2 * latRad);
-        const mPerLon = 111412.84 * Math.cos(latRad);
-        const stepMeters = Math.hypot(
-          (fix.lat - this.latestGpsFix.lat) * mPerLat,
-          (fix.lng - this.latestGpsFix.lng) * mPerLon
-        );
-        const impliedSpeedMps = stepMeters / dtSec;
-        if (impliedSpeedMps > 12 && stepMeters > Math.max(15, fix.accuracy)) {
+  private ingestGpsFix(fix: GpsFix): void {
+    const previous = this.gpsBuffer.at(-1);
+    if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lng) ||
+        !Number.isFinite(fix.accuracy) || fix.accuracy < 0 ||
+        fix.accuracy > 65 ||
+        (fix.accuracy > AR_GAMEPLAY_CONFIG.tracking.gpsMaxAcceptableAccuracyMeters &&
+          previous && previous.accuracy <= AR_GAMEPLAY_CONFIG.tracking.gpsMaxAcceptableAccuracyMeters &&
+          fix.timestamp - previous.timestamp < 8000) ||
+        (previous && fix.timestamp <= previous.timestamp)) return;
+
+    // A single implausible jump must not move the origin. Two consistent
+    // samples can recover from a bad initial fix or a suspended browser tab.
+    if (previous) {
+      const seconds = (fix.timestamp - previous.timestamp) / 1000;
+      const tolerance = Math.max(6, previous.accuracy + fix.accuracy) + 5 * seconds;
+      if (gpsDeltaToEastNorthMeters(previous, fix).distance > tolerance) {
+        if (!this.pendingJump || fix.timestamp - this.pendingJump.timestamp > 4000 ||
+            gpsDeltaToEastNorthMeters(this.pendingJump, fix).distance > Math.max(6, fix.accuracy * 2)) {
+          this.pendingJump = fix;
           return;
         }
+        this.gpsBuffer = [];
       }
     }
-
+    this.pendingJump = null;
     this.latestGpsFix = fix;
-
-    // Keep a short, responsive rolling window (last 4s, max 5 samples) so turning
-    // while walking doesn't introduce 4-second phase lag into GPS estimates.
-    this.gpsBuffer = this.gpsBuffer.filter((s) => refTime - s.timestamp < 4000);
-
-    // Accept if within accuracy budget OR if buffer is still empty
-    if (fix.accuracy <= maxAcceptable || this.gpsBuffer.length === 0) {
-      this.gpsBuffer.push(fix);
-      if (this.gpsBuffer.length > 5) {
-        this.gpsBuffer.shift();
-      }
-    }
+    this.gpsStatus = 'active';
+    this.gpsErrorMessage = null;
+    this.gpsBuffer = this.gpsBuffer.filter((s) => fix.timestamp - s.timestamp < 4000);
+    this.gpsBuffer.push(fix);
+    if (this.gpsBuffer.length > 10) this.gpsBuffer.shift();
 
     // Compute inverse-variance weighted average
     let weightSum = 0;
     let latSum = 0;
     let lngSum = 0;
-    let bestAcc = Infinity;
 
     for (const sample of this.gpsBuffer) {
       const sigma = Math.max(2, sample.accuracy);
-      const w = 1 / (sigma * sigma);
+      const w = Math.exp((sample.timestamp - fix.timestamp) / 900) / (sigma * sigma);
       weightSum += w;
       latSum += sample.lat * w;
       lngSum += sample.lng * w;
-      if (sample.accuracy < bestAcc) bestAcc = sample.accuracy;
     }
 
-    if (weightSum > 0) {
-      this.weightedGpsFix = {
-        lat: latSum / weightSum,
-        lng: lngSum / weightSum,
-        accuracy: bestAcc,
-        timestamp: fix.timestamp,
-        speed: fix.speed,
-        heading: fix.heading,
-      };
-    } else {
-      this.weightedGpsFix = fix;
-    }
+    this.weightedGpsFix = {
+      ...fix,
+      lat: latSum / weightSum,
+      lng: lngSum / weightSum,
+    };
 
     for (const listener of this.gpsListeners) {
       listener(this.weightedGpsFix);
@@ -444,18 +438,18 @@ export class SensorHub {
     if (!this.orientationListener) {
       const handler = (rawEvent: Event) => {
         const e = rawEvent as WebkitDeviceOrientationEvent;
-        if (e.alpha === null || e.beta === null || e.gamma === null) return;
+        if (e.alpha == null || e.beta == null || e.gamma == null ||
+            !Number.isFinite(e.alpha + e.beta + e.gamma)) return;
 
         const isAbsoluteEvent = Boolean(
           e.absolute || rawEvent.type === 'deviceorientationabsolute'
         );
 
-        this.latestOrientation = {
-          alpha: e.alpha,
-          beta: e.beta,
-          gamma: e.gamma,
-          absolute: isAbsoluteEvent,
-        };
+        // Android can deliver both frames in alternation. Prefer relative
+        // rotation for the gyro pose while still using absolute samples for north.
+        if (!isAbsoluteEvent || !this.latestOrientation || this.latestOrientation.absolute) {
+          this.latestOrientation = { alpha: e.alpha, beta: e.beta, gamma: e.gamma, absolute: isAbsoluteEvent };
+        }
 
         let headingDeg: number | null = null;
         let accuracyDeg = 25;
@@ -552,8 +546,13 @@ export class SensorHub {
         this.accelMagAvg = this.accelMagAvg * 0.9 + mag * 0.1;
         const dynamicPeak = mag - this.accelMagAvg;
         const now = sample.timestamp;
-        if (dynamicPeak > 1.35 && now - this.lastStepTime > 360) {
+        // Reject handling shocks and turns. Require a walking cadence before
+        // translating the camera, so raising a phone isn't counted as walking.
+        const turning = Math.hypot(sample.alphaRateDeg, sample.betaRateDeg, sample.gammaRateDeg);
+        if (dynamicPeak > 1.35 && dynamicPeak < 6 && turning < 85 && now - this.lastStepTime > 360) {
+          const interval = now - this.lastStepTime;
           this.lastStepTime = now;
+          if (interval > 1100) return;
           this.stepCount += 1;
           const estimatedStepLengthMeters = 0.68;
           for (const listener of this.stepListeners) {
@@ -714,14 +713,14 @@ export class SensorHub {
   }
 
   public getLatestHeading(): HeadingSample | null {
-    return this.latestHeading;
+    return this.latestHeading && Date.now() - this.latestHeading.timestamp < 1500 ? this.latestHeading : null;
   }
 
   public getSmoothedHeadingDeg(): number | null {
     const now = Date.now();
     const fresh = this.headingBuffer.filter((h) => now - h.timestamp < 400);
     if (fresh.length === 0) {
-      return this.latestHeading?.headingDeg ?? null;
+      return this.getLatestHeading()?.headingDeg ?? null;
     }
     const meanRad = circularMeanRad(
       fresh.map((h) => ({
@@ -729,7 +728,7 @@ export class SensorHub {
         weight: 1 / Math.max(5, h.accuracyDeg),
       }))
     );
-    if (meanRad === null) return this.latestHeading?.headingDeg ?? null;
+    if (meanRad === null) return this.getLatestHeading()?.headingDeg ?? null;
     return normalizeCompassDeg(radiansToDegrees(meanRad));
   }
 
@@ -776,7 +775,20 @@ export class SensorHub {
       window.removeEventListener('devicemotion', this.motionListener, true);
       this.motionListener = null;
     }
+    this.latestGpsFix = null;
+    this.headingBuffer = [];
+    this.gpsStatus = 'idle';
+    this.gpsErrorMessage = null;
+    this.latestOrientation = null;
+    this.latestHeading = null;
+    this.latestMotion = null;
+    this.lastStepTime = 0;
+    this.accelMagAvg = 9.81;
+    this.gpsBuffer = [];
+    this.pendingJump = null;
+    this.weightedGpsFix = null;
     this.gpsListeners.clear();
+
     this.headingListeners.clear();
     this.stepListeners.clear();
   }
