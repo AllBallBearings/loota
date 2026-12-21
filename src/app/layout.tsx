@@ -1,26 +1,29 @@
 import type { Metadata, Viewport } from "next";
-import { Bricolage_Grotesque, Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
-// Expressive outdoor-gaming display face — chunky, joyful, high craft.
-const bricolage = Bricolage_Grotesque({
+// Expressive outdoor-gaming display face — chunky, joyful, high craft (self-hosted for reliable builds).
+const bricolage = localFont({
+  src: "./fonts/BricolageGrotesque-Latin.woff2",
   variable: "--font-bricolage",
-  subsets: ["latin"],
-  weight: ["600", "700", "800"],
+  weight: "200 800",
+  display: "swap",
 });
 
 // Clean, friendly geometric UI body face.
-const jakarta = Plus_Jakarta_Sans({
+const jakarta = localFont({
+  src: "./fonts/PlusJakartaSans-Latin.woff2",
   variable: "--font-jakarta",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
+  weight: "200 800",
+  display: "swap",
 });
 
 // Outdoor GPS / trail telemetry monospace for coordinates, bearings, distances, IDs.
-const jetbrainsMono = JetBrains_Mono({
+const jetbrainsMono = localFont({
+  src: "./fonts/JetBrainsMono-Latin.woff2",
   variable: "--font-mono",
-  subsets: ["latin"],
-  weight: ["500", "600", "700"],
+  weight: "100 800",
+  display: "swap",
 });
 
 export const metadata: Metadata = {
