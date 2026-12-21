@@ -166,6 +166,7 @@ export function createTrailheadCoinMesh(style: CoinStyle = 'classic'): THREE.Gro
     roughness: 0.2,
     emissive: new THREE.Color(DESIGN_TOKENS.colors.goldDark),
     emissiveIntensity: 0.18,
+    fog: false,
   });
 
   const goldFaceMat = new THREE.MeshStandardMaterial({
@@ -174,6 +175,7 @@ export function createTrailheadCoinMesh(style: CoinStyle = 'classic'): THREE.Gro
     roughness: 0.26,
     emissive: new THREE.Color(DESIGN_TOKENS.colors.gold),
     emissiveIntensity: 0.14,
+    fog: false,
   });
 
   const starMat = new THREE.MeshStandardMaterial({
@@ -182,6 +184,7 @@ export function createTrailheadCoinMesh(style: CoinStyle = 'classic'): THREE.Gro
     roughness: 0.25,
     emissive: new THREE.Color(0xfff4cc),
     emissiveIntensity: 0.35,
+    fog: false,
   });
 
   // Outer raised rim ring (hollow cylinder wall via ExtrudeGeometry with hole)
@@ -258,6 +261,7 @@ export function createTrailheadGiftCardMesh(): THREE.Group {
     color: new THREE.Color(DESIGN_TOKENS.colors.epicDark),
     metalness: 0.55,
     roughness: 0.3,
+    fog: false,
   });
   const faceMat = new THREE.MeshStandardMaterial({
     map: faceTex,
@@ -265,6 +269,7 @@ export function createTrailheadGiftCardMesh(): THREE.Group {
     roughness: 0.22,
     emissive: new THREE.Color(DESIGN_TOKENS.colors.epic),
     emissiveIntensity: 0.16,
+    fog: false,
   });
 
   const cardGeo = new THREE.BoxGeometry(width, height, depth);
@@ -285,6 +290,7 @@ export function createTrailheadGiftCardMesh(): THREE.Group {
     roughness: 0.2,
     emissive: new THREE.Color(DESIGN_TOKENS.colors.goldDark),
     emissiveIntensity: 0.2,
+    fog: false,
   });
 
   const hRibbon = new THREE.Mesh(
@@ -314,6 +320,7 @@ export function createTrailheadGiftCardMesh(): THREE.Group {
     roughness: 0.2,
     emissive: new THREE.Color(0xfff4cc),
     emissiveIntensity: 0.4,
+    fog: false,
   });
 
   const frontBow = new THREE.Mesh(bowGeo, bowMat);
@@ -458,8 +465,8 @@ export function createFarDistanceLabelSprite(isEpic: boolean): {
     ctx.strokeStyle = DESIGN_TOKENS.colors.surface;
     ctx.stroke();
 
-    // Large, unmistakable monospace distance readout (auto-shrinks slightly only if > 7 chars)
-    const fontSize = text.length > 7 ? 80 : 94;
+    // Large, unmistakable monospace distance readout (auto-shrinks slightly for "+N" cluster suffix)
+    const fontSize = text.length > 9 ? 66 : text.length > 7 ? 78 : 94;
     ctx.save();
     ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
     ctx.shadowBlur = 6;
@@ -483,12 +490,62 @@ export function createFarDistanceLabelSprite(isEpic: boolean): {
     depthWrite: false,
     depthTest: false,
     toneMapped: false,
+    fog: false,
   });
   const sprite = new THREE.Sprite(mat);
-  // Always draw strictly above farBeacon (renderOrder = 10) so additive glow never bleeds over the text
+  // Always draw strictly above farBeacon (renderOrder = 10) & horizonSparkle (11)
   sprite.renderOrder = 20;
   sprite.visible = false;
   return { sprite, updateText };
+}
+
+function createHorizonSparkleTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const half = size / 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Soft warm champagne-starlight halo
+    const halo = ctx.createRadialGradient(half, half, 0, half, half, half);
+    halo.addColorStop(0, 'rgba(255, 255, 250, 1)');
+    halo.addColorStop(0.18, 'rgba(255, 240, 190, 0.85)');
+    halo.addColorStop(0.45, 'rgba(255, 216, 118, 0.28)');
+    halo.addColorStop(1, 'rgba(255, 216, 118, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, size, size);
+
+    // Crisp 4-point diamond starlight rays
+    const drawRay = (angleRad: number, length: number, thickness: number, alpha: number) => {
+      ctx.save();
+      ctx.translate(half, half);
+      ctx.rotate(angleRad);
+      const grad = ctx.createLinearGradient(-length, 0, length, 0);
+      grad.addColorStop(0, 'rgba(255, 232, 165, 0)');
+      grad.addColorStop(0.35, `rgba(255, 246, 214, ${(alpha * 0.65).toFixed(2)})`);
+      grad.addColorStop(0.5, `rgba(255, 255, 255, ${alpha.toFixed(2)})`);
+      grad.addColorStop(0.65, `rgba(255, 246, 214, ${(alpha * 0.65).toFixed(2)})`);
+      grad.addColorStop(1, 'rgba(255, 232, 165, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(-length, 0);
+      ctx.quadraticCurveTo(0, -thickness, length, 0);
+      ctx.quadraticCurveTo(0, thickness, -length, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    drawRay(0, half * 0.94, 5.5, 0.95);
+    drawRay(Math.PI / 2, half * 0.94, 5.5, 0.95);
+    drawRay(Math.PI / 4, half * 0.56, 3.2, 0.52);
+    drawRay((3 * Math.PI) / 4, half * 0.56, 3.2, 0.52);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 export interface LootEntityBundle {
@@ -496,16 +553,18 @@ export interface LootEntityBundle {
   visual: THREE.Group;
   groundShadow: THREE.Mesh;
   focusRing: THREE.Mesh;
+  horizonSparkle: THREE.Mesh;
   farBeacon: THREE.Mesh;
   farDistanceSprite: THREE.Sprite;
   updateFarDistanceText: (text: string) => void;
 }
 
 let sharedShadowTexture: THREE.CanvasTexture | null = null;
+let sharedSparkleTexture: THREE.CanvasTexture | null = null;
 let sharedGoldBeaconTexture: THREE.CanvasTexture | null = null;
 let sharedEpicBeaconTexture: THREE.CanvasTexture | null = null;
 
-// Basic materials reference shared beacon/shadow textures. Label and card
+// Basic materials reference shared beacon/shadow/sparkle textures. Label and card
 // textures belong to the sprite or model being released.
 export function disposeLootResources(root: THREE.Object3D): void {
   const materials = new Set<THREE.Material>();
@@ -531,7 +590,7 @@ export function disposeLootResources(root: THREE.Object3D): void {
  *  - Animated visual mesh (Coin or Epic Gift Card)
  *  - Projected soft ground light-pool shadow for spatial stability cues
  *  - Pulsing focus halo ring (shown when targeted in summon hotspot)
- *  - Soft Gaussian-feathered distant glow + centered distance label (shown >30m in middle third)
+ *  - Generic 4-point horizon sparkle (>30m off-center) + big expanded glow & distance pill when scanned into center
  */
 export function createLootEntityBundle(
   objectType: LootObjectType,
@@ -587,6 +646,27 @@ export function createLootEntityBundle(
   );
   root.add(focusRing);
 
+  // Generic 4-point starlight sparkle along the virtual horizon (>100 ft)
+  if (!sharedSparkleTexture) {
+    sharedSparkleTexture = createHorizonSparkleTexture();
+  }
+  const horizonSparkle = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({
+      map: sharedSparkleTexture,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  horizonSparkle.name = 'horizon_sparkle';
+  horizonSparkle.renderOrder = 11;
+  horizonSparkle.visible = false;
+  root.add(horizonSparkle);
+
   // Soft Gaussian-feathered vertical glow plane (billboarded around Y in ARViewport)
   if (!sharedGoldBeaconTexture) {
     sharedGoldBeaconTexture = createSoftBeaconTexture([255, 198, 42]);
@@ -603,13 +683,14 @@ export function createLootEntityBundle(
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
       depthWrite: false,
+      fog: false,
     })
   );
   farBeacon.renderOrder = 10;
   farBeacon.visible = false;
   root.add(farBeacon);
 
-  // Distance badge centered cleanly inside the soft glow
+  // Distance badge centered cleanly above the discernible miniature 3D model
   const { sprite: farDistanceSprite, updateText: updateFarDistanceText } =
     createFarDistanceLabelSprite(isEpic);
   root.add(farDistanceSprite);
@@ -619,6 +700,7 @@ export function createLootEntityBundle(
     visual,
     groundShadow,
     focusRing,
+    horizonSparkle,
     farBeacon,
     farDistanceSprite,
     updateFarDistanceText,

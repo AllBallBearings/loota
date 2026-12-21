@@ -54,6 +54,7 @@ export class GeoAnchorEngine {
   private placementAge = 0;
   private latestGps: GpsFix | null = null;
   private originCameraPos = new THREE.Vector3(0, 0, 0);
+  private smoothedPhoneY = 0;
   private baseHoverY = 0;
   private hasInitializedOrigin = false;
 
@@ -339,6 +340,7 @@ export class GeoAnchorEngine {
     const cameraSlamYaw = extractCameraSlamYaw(cameraForward);
 
     this.originCameraPos.copy(cameraPosition);
+    this.smoothedPhoneY = cameraPosition.y;
     this.baseHoverY = cameraPosition.y - 0.12;
 
     if (resetManualOffset) {
@@ -398,6 +400,7 @@ export class GeoAnchorEngine {
       this.hasInitializedOrigin = this.hasHeadingSeed = this.walkCalibrated = false;
       this.manualYawLocked = this.hasWalkSampleSlam = false;
       this.lastCompassTimestamp = 0;
+      this.smoothedPhoneY = this.baseHoverY = 0;
       this.placementAge = this.manualYawOffsetRad = this.baseSlamToNorthYawRad = 0;
       this.pendingLargeYawRad = this.prevCameraSlamYaw = null;
       this.consecutiveDriftCount = this.turnSettleCooldownSec = this.sustainedCompassMismatchSec = 0;
@@ -452,7 +455,8 @@ export class GeoAnchorEngine {
 
     if (!this.hasInitializedOrigin) {
       this.originCameraPos.copy(cameraPosition);
-      // Place coins right at comfortable chest/eye hover height relative to camera
+      this.smoothedPhoneY = cameraPosition.y;
+      // Place coins right at comfortable phone/horizon hover height relative to camera
       this.baseHoverY = cameraPosition.y - 0.12;
       if (this.huntType === 'proximity') {
         this.initializeProximityAnchors();
@@ -469,11 +473,24 @@ export class GeoAnchorEngine {
         this.initializeGeolocationAnchors(gpsFix);
         this.hasInitializedOrigin = true;
       }
+    } else if (Math.abs(cameraPosition.y - this.smoothedPhoneY) > 1e-6) {
+      // Smoothly adapt virtual horizon & object elevation to the user's phone height
+      // so walking up/down hills or stairs never leaves loot 25 ft overhead or underground.
+      const clampedDt = Math.min(0.5, Math.max(0.004, dtSec));
+      const yAlpha = 1 - Math.exp(-clampedDt / 0.45);
+      this.smoothedPhoneY += (cameraPosition.y - this.smoothedPhoneY) * yAlpha;
+      if (Math.abs(cameraPosition.y - this.smoothedPhoneY) <= 1e-6) {
+        this.smoothedPhoneY = cameraPosition.y;
+      }
+      this.baseHoverY = this.smoothedPhoneY - 0.12;
     }
 
     if (this.huntType === 'proximity') {
       for (const anchor of this.anchors.values()) {
         if (anchor.collected) continue;
+        if (Math.abs(anchor.worldPos.y - this.baseHoverY) > 1e-6) {
+          anchor.worldPos.y = this.baseHoverY;
+        }
         anchor.realDistanceMeters = Math.hypot(
           anchor.worldPos.x - cameraPosition.x,
           anchor.worldPos.y - cameraPosition.y,
@@ -738,6 +755,9 @@ export class GeoAnchorEngine {
     for (const anchor of this.anchors.values()) {
       if (anchor.collected) continue;
       const pos = anchor.worldPos;
+      if (Math.abs(pos.y - this.baseHoverY) > 1e-6) {
+        pos.y = this.baseHoverY;
+      }
       if (anchor.phase === 'far') {
         const en = gpsDeltaToEastNorthMeters(this.originGps, {
           lat: Number(anchor.rawPin.lat),

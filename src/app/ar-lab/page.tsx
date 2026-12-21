@@ -96,7 +96,7 @@ export default function ARLabPage() {
   const [coinStyle, setCoinStyle] = useState<CoinStyle>(
     AR_GAMEPLAY_CONFIG.coinStyle as CoinStyle
   );
-  const [showHorizon, setShowHorizon] = useState(true);
+  const [showHorizon, setShowHorizon] = useState(false);
   const [isSummoning, setIsSummoning] = useState(false);
   const [recenterNonce, setRecenterNonce] = useState(0);
   const [cameraRestartNonce, setCameraRestartNonce] = useState(0);

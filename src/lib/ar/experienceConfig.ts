@@ -78,7 +78,7 @@ export const AR_GAMEPLAY_CONFIG = {
     "gpsMaxAcceptableAccuracyMeters": 25,
     "localLockRadiusMeters": 15,
     "farBeaconMinDistanceMeters": 30.48,
-    "farBeaconMaxRenderDistanceMeters": 250,
+    "farBeaconMaxRenderDistanceMeters": 50000,
     "walkCalibrationMinDistanceMeters": 8,
     "offscreenNudgeMinDeltaMeters": 3.5,
     "offscreenNudgeFactor": 0.35,

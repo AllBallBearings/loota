@@ -25,6 +25,7 @@ import { SimulatorProvider } from '@/lib/ar/providers/simulatorProvider';
 import { WebXRProvider } from '@/lib/ar/providers/webxrProvider';
 import type {
   ARAlignmentController,
+  ARHorizonFocusInfo,
   ARPinAnchorState,
   ARTelemetry,
   ARTrackingMode,
@@ -61,6 +62,13 @@ interface ActiveEntityRecord {
   summonInitialDist: number;
   summonProgress: number;
   farBeaconOpacity: number;
+  centerScanFactor: number;
+  sparklePhase: number;
+  projSx: number;
+  projSy: number;
+  projInFront: boolean;
+  projRealDist: number;
+  projAzimuth: number;
 }
 
 export const ARViewport: React.FC<ARViewportProps> = ({
@@ -268,7 +276,6 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     const camForward = new THREE.Vector3();
 
     const projected = new THREE.Vector3();
-    const distantPosition = new THREE.Vector3();
     const toEntity = new THREE.Vector3();
 
     const createProvider = (mode: ARTrackingMode): ARTrackingProvider => {
@@ -434,9 +441,13 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         if (heading) lastHeadingTime = heading.timestamp;
       }
 
-      // Sync meshes with anchor states
+      // Sync meshes with anchor states — render ALL uncollected objects in the hunt
+      // (including 0.25+ miles away) by projecting far anchors onto a virtual horizon ring
+      // safely inside the camera frustum while preserving true GPS distances.
+      const HORIZON_PROXY_START_METERS = 68;
+      let anchorOrderIdx = 0;
       for (const anchor of anchors) {
-        if (anchor.collected || anchor.realDistanceMeters > AR_GAMEPLAY_CONFIG.tracking.farBeaconMaxRenderDistanceMeters) {
+        if (anchor.collected) {
           if (summoningPinId === anchor.pinId) resetFocus();
           if (entities.has(anchor.pinId)) {
             removeEntity(anchor.pinId);
@@ -458,9 +469,17 @@ export const ARViewport: React.FC<ARViewportProps> = ({
             summonInitialDist: 0,
             summonProgress: 0,
             farBeaconOpacity: 0,
+            centerScanFactor: 0,
+            sparklePhase: ((anchor.order ?? anchorOrderIdx) * 1.73) % (Math.PI * 2),
+            projSx: -1,
+            projSy: -1,
+            projInFront: false,
+            projRealDist: anchor.realDistanceMeters,
+            projAzimuth: 0,
           };
           entities.set(anchor.pinId, rec);
         }
+        anchorOrderIdx += 1;
 
         rec.bundle.root.visible = true;
         // Update basePos when not mid-summon
@@ -487,7 +506,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           ? degradedGpsFocusRangeMeters
           : focusRangeMeters;
 
-      // Nearest loot + screen-space focus hotspot evaluation
+      // Pass 1: Virtual horizon projection, nearest loot, close-range summon focus,
+      // and distant horizon scouting focus evaluation.
       let nearestPinId: string | null = null;
       let nearestDist = Infinity;
       let nearestWorldPos: THREE.Vector3 | null = null;
@@ -496,18 +516,14 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       let bestFocusDist = Infinity;
       let bestFocusCenterOffset = Infinity;
 
+      let bestHorizonFocusId: string | null = null;
+      let bestHorizonFocusDist = Infinity;
+      let bestHorizonFocusOffset = Infinity;
+
       for (const anchor of anchors) {
         if (anchor.collected) continue;
         const rec = entities.get(anchor.pinId);
-        // Keep compass guidance for out-of-range pins without allocating meshes.
-        if (!rec) {
-          if (anchor.realDistanceMeters < nearestDist) {
-            nearestDist = anchor.realDistanceMeters;
-            nearestPinId = anchor.pinId;
-            nearestWorldPos = distantPosition.copy(anchor.worldPos);
-          }
-          continue;
-        }
+        if (!rec) continue;
 
         const isBeingSummoned = summoningPinId === anchor.pinId && isSummoningRef.current;
 
@@ -522,119 +538,271 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           }
         }
 
-        // Keep a stable reference against the camera feed. Only animate
-        // the model during an intentional summon.
+        const dx = rec.basePos.x - camera.position.x;
+        const dz = rec.basePos.z - camera.position.z;
+        const dy = rec.basePos.y - camera.position.y;
+        const horizDist = Math.hypot(dx, dz);
+        const realDist = Math.hypot(horizDist, dy);
+
+        // Project very far objects (> 68m, including 0.25+ miles) onto a virtual horizon ring
+        // [68m..96m] inside the camera frustum along their exact horizontal bearing & phone elevation.
         if (!isBeingSummoned) {
-          rec.bundle.visual.rotation.y = rec.restingYaw;
-          rec.bundle.root.position.copy(rec.basePos);
-        }
-
-        // Distance from live camera
-        const dist = rec.bundle.root.position.distanceTo(camera.position);
-
-        // Soft fading distant glow + distance badge:
-        // Only appears for truly distant outdoor pins (> 30.48m / 100 ft)
-        // AND only when the pin is inside the middle third of the AR viewport (sx in [1/3, 2/3]).
-        const farMinDist = AR_GAMEPLAY_CONFIG.tracking.farBeaconMinDistanceMeters;
-        let targetBeaconOpacity = 0;
-
-        if (dist > farMinDist) {
-          toEntity.subVectors(rec.basePos, camera.position).normalize();
-          if (camForward.dot(toEntity) > 0.15) {
-            projected.copy(rec.basePos).project(camera);
-            const sx = (projected.x + 1) * 0.5;
-            if (sx >= 1 / 3 && sx <= 2 / 3) {
-              // Smooth edge feathering over 5% inside the middle third so the glow softly blooms in/out
-              const leftFeather = Math.min(1, (sx - 1 / 3) / 0.05);
-              const rightFeather = Math.min(1, (2 / 3 - sx) / 0.05);
-              const edgeFactor = Math.min(leftFeather, rightFeather);
-              targetBeaconOpacity = 0.82 * edgeFactor;
-            }
+          if (horizDist > HORIZON_PROXY_START_METERS) {
+            const proxyHorizDist =
+              HORIZON_PROXY_START_METERS +
+              Math.min(
+                28,
+                Math.log10(1 + (horizDist - HORIZON_PROXY_START_METERS) * 0.04) * 18
+              );
+            const ratio = proxyHorizDist / horizDist;
+            rec.bundle.root.position.set(
+              camera.position.x + dx * ratio,
+              rec.basePos.y,
+              camera.position.z + dz * ratio
+            );
+          } else {
+            rec.bundle.root.position.copy(rec.basePos);
           }
         }
 
-        const fadeRate = Math.min(1, dt * 8);
-        rec.farBeaconOpacity += (targetBeaconOpacity - rec.farBeaconOpacity) * fadeRate;
-
-        const beaconMat = rec.bundle.farBeacon.material as THREE.MeshBasicMaterial;
-        const labelMat = rec.bundle.farDistanceSprite.material as THREE.SpriteMaterial;
-        const showFarGlow = rec.farBeaconOpacity > 0.02;
-
-        rec.bundle.farBeacon.visible = showFarGlow;
-        rec.bundle.farDistanceSprite.visible = showFarGlow;
-
-        if (showFarGlow) {
-          // Scale proportionally to distance so the soft veil & distance pill stay crisp at 100ft–1000ft+
-          const scaledWidth = Math.max(2.6, dist * 0.13);
-          rec.bundle.farBeacon.scale.set(scaledWidth, scaledWidth, 1);
-          rec.bundle.farBeacon.position.y = scaledWidth * 0.65;
-          // Cylindrical billboard: stays upright while facing the camera horizontally
-          const yawToCam = Math.atan2(
-            camera.position.x - rec.bundle.root.position.x,
-            camera.position.z - rec.bundle.root.position.z
-          );
-          rec.bundle.farBeacon.rotation.set(0, yawToCam, 0);
-          beaconMat.opacity = rec.farBeaconOpacity;
-
-          // Size the distance pill directly from the camera's horizontal view frustum at `dist`
-          // so it occupies ~28% of a mobile screen's width (~110 CSS px wide / ~44 CSS px tall)
-          // regardless of whether the loot is 110 ft or 900 ft away!
-          const vFovRad = (camera.fov * Math.PI) / 180;
-          const visibleHeightAtDist = 2 * dist * Math.tan(vFovRad * 0.5);
-          const visibleWidthAtDist = visibleHeightAtDist * Math.max(0.45, camera.aspect || 0.56);
-          const labelW = Math.max(3.6, visibleWidthAtDist * 0.28);
-          const labelH = labelW * (256 / 640);
-          rec.bundle.farDistanceSprite.scale.set(labelW, labelH, 1);
-          rec.bundle.farDistanceSprite.position.y = Math.max(scaledWidth * 0.52, labelH * 0.68);
-          rec.bundle.updateFarDistanceText(formatDistanceFeet(dist));
-          labelMat.opacity = Math.min(1, rec.farBeaconOpacity * 1.5);
-        } else {
-          beaconMat.opacity = 0;
-          labelMat.opacity = 0;
-        }
-
-        rec.bundle.groundShadow.visible = anchor.phase === 'locked' && !isBeingSummoned;
-
-        if (dist < nearestDist) {
-          nearestDist = dist;
+        if (realDist < nearestDist) {
+          nearestDist = realDist;
           nearestPinId = anchor.pinId;
-          nearestWorldPos = rec.bundle.root.position;
+          nearestWorldPos = rec.basePos;
         }
 
-        // Walk-up auto-collect (< 0.25m)
-        if (!isBeingSummoned && dist <= walkUpCollectMeters &&
-            elapsedSec - (lastWalkUp.get(anchor.pinId) ?? -Infinity) > 5) {
+        // Walk-up auto-collect (< 0.25m true distance)
+        if (
+          !isBeingSummoned &&
+          realDist <= walkUpCollectMeters &&
+          elapsedSec - (lastWalkUp.get(anchor.pinId) ?? -Infinity) > 5
+        ) {
           triggerCollect(anchor.pinId, 'walkup');
           continue;
         }
 
-        // Focus hotspot evaluation (projected NDC -> normalized screen 0..1)
-        if (dist <= effectiveFocusRange) {
-          toEntity.subVectors(rec.basePos, camera.position).normalize();
-          if (camForward.dot(toEntity) > 0.15) {
-            projected.copy(rec.basePos).project(camera);
-            const sx = (projected.x + 1) * 0.5;
-            const sy = (1 - projected.y) * 0.5;
+        toEntity.subVectors(rec.bundle.root.position, camera.position).normalize();
+        const forwardDot = camForward.dot(toEntity);
+        const inFront = forwardDot > 0.08;
+        let sx = -1;
+        let sy = -1;
+        if (inFront) {
+          projected.copy(rec.bundle.root.position).project(camera);
+          sx = (projected.x + 1) * 0.5;
+          sy = (1 - projected.y) * 0.5;
+        }
+
+        rec.projSx = sx;
+        rec.projSy = sy;
+        rec.projInFront = inFront;
+        rec.projRealDist = realDist;
+        rec.projAzimuth = horizDist > 1e-4 ? Math.atan2(dx, -dz) : 0;
+
+        // 1) Close-range Summon Focus hotspot evaluation
+        if (inFront && forwardDot > 0.15 && realDist <= effectiveFocusRange) {
+          if (
+            sx >= focusHotspot.xMin &&
+            sx <= focusHotspot.xMax &&
+            sy >= focusHotspot.yMin &&
+            sy <= focusHotspot.yMax
+          ) {
+            const centerOffset = Math.hypot(sx - 0.5, sy - 0.35);
             if (
-              sx >= focusHotspot.xMin &&
-              sx <= focusHotspot.xMax &&
-              sy >= focusHotspot.yMin &&
-              sy <= focusHotspot.yMax
+              centerOffset < bestFocusCenterOffset - 0.03 ||
+              (Math.abs(centerOffset - bestFocusCenterOffset) <= 0.03 && realDist < bestFocusDist)
             ) {
-              const centerOffset = Math.hypot(sx - 0.5, sy - 0.35);
-              if (
-                centerOffset < bestFocusCenterOffset - 0.03 ||
-                (Math.abs(centerOffset - bestFocusCenterOffset) <= 0.03 && dist < bestFocusDist)
-              ) {
-                bestFocusId = anchor.pinId;
-                bestFocusDist = dist;
-                bestFocusCenterOffset = centerOffset;
-              }
+              bestFocusId = anchor.pinId;
+              bestFocusDist = realDist;
+              bestFocusCenterOffset = centerOffset;
             }
           }
         }
 
-        // Pulse focus halo ring facing the camera
+        // 2) Distant / Horizon Scouting Focus evaluation (> effectiveFocusRange)
+        if (
+          inFront &&
+          forwardDot > 0.15 &&
+          realDist > effectiveFocusRange &&
+          sx >= 0.34 &&
+          sx <= 0.66 &&
+          sy >= 0.16 &&
+          sy <= 0.80
+        ) {
+          const hOffset = Math.hypot(sx - 0.5, (sy - 0.44) * 0.65);
+          if (
+            hOffset < bestHorizonFocusOffset - 0.03 ||
+            (Math.abs(hOffset - bestHorizonFocusOffset) <= 0.03 &&
+              realDist < bestHorizonFocusDist)
+          ) {
+            bestHorizonFocusId = anchor.pinId;
+            bestHorizonFocusDist = realDist;
+            bestHorizonFocusOffset = hOffset;
+          }
+        }
+      }
+
+      // Build horizon focus metadata (including count of pins clustered along the same direction)
+      let horizonFocus: ARHorizonFocusInfo | null = null;
+      const horizonFocusRec = bestHorizonFocusId ? entities.get(bestHorizonFocusId) ?? null : null;
+      if (!bestFocusId && bestHorizonFocusId && horizonFocusRec) {
+        const focusAnchor = anchors.find((a) => a.pinId === bestHorizonFocusId);
+        if (focusAnchor) {
+          const clusterBandRad = degreesToRadians(6);
+          let clusterCount = 0;
+          for (const a of anchors) {
+            if (a.collected) continue;
+            const r = entities.get(a.pinId);
+            if (!r || r.projRealDist <= effectiveFocusRange) continue;
+            if (
+              Math.abs(shortestAngleDeltaRad(horizonFocusRec.projAzimuth, r.projAzimuth)) <=
+              clusterBandRad
+            ) {
+              clusterCount += 1;
+            }
+          }
+          horizonFocus = {
+            pinId: bestHorizonFocusId,
+            objectType: focusAnchor.objectType,
+            distanceMeters: horizonFocusRec.projRealDist,
+            clusterCount: Math.max(1, clusterCount),
+          };
+        }
+      }
+
+      // Pass 2: Visual presentation — generic horizon sparkles off-center, expanding into a
+      // big radiant glow + discernible miniature 3D model + crisp distance pill when centered!
+      const farMinDist = AR_GAMEPLAY_CONFIG.tracking.farBeaconMinDistanceMeters;
+      for (const anchor of anchors) {
+        if (anchor.collected) continue;
+        const rec = entities.get(anchor.pinId);
+        if (!rec) continue;
+
+        const isBeingSummoned = summoningPinId === anchor.pinId && isSummoningRef.current;
+        const realDist = rec.projRealDist;
+        const sparkleMat = rec.bundle.horizonSparkle.material as THREE.MeshBasicMaterial;
+        const beaconMat = rec.bundle.farBeacon.material as THREE.MeshBasicMaterial;
+        const labelMat = rec.bundle.farDistanceSprite.material as THREE.SpriteMaterial;
+
+        if (realDist > farMinDist && !isBeingSummoned) {
+          rec.bundle.groundShadow.visible = false;
+
+          let targetCenterScan = 0;
+          if (rec.projInFront) {
+            const hx = Math.max(0, Math.min(1, 1 - (Math.abs(rec.projSx - 0.5) - 0.08) / 0.2));
+            const hy = Math.max(0, Math.min(1, 1 - (Math.abs(rec.projSy - 0.46) - 0.22) / 0.24));
+            const raw = hx * hy;
+            targetCenterScan = raw * raw * (3 - 2 * raw);
+          }
+
+          const scanRate = Math.min(1, dt * 9);
+          rec.centerScanFactor += (targetCenterScan - rec.centerScanFactor) * scanRate;
+          const c = rec.centerScanFactor;
+
+          const renderDist = Math.max(1, rec.bundle.root.position.distanceTo(camera.position));
+          const vFovRad = (camera.fov * Math.PI) / 180;
+          const visibleHeight = 2 * renderDist * Math.tan(vFovRad * 0.5);
+          const visibleWidth = visibleHeight * Math.max(0.45, camera.aspect || 0.56);
+          const yawToCam = Math.atan2(
+            camera.position.x - rec.bundle.root.position.x,
+            camera.position.z - rec.bundle.root.position.z
+          );
+          const backX = -Math.sin(yawToCam);
+          const backZ = -Math.cos(yawToCam);
+
+          // 1) Generic twinkling 4-point sparkle along the virtual horizon
+          const twinkle = 0.85 + 0.15 * Math.sin(elapsedSec * 3.6 + rec.sparklePhase);
+          const sparkleSize = Math.max(1.2, visibleWidth * (0.062 + 0.165 * c) * twinkle);
+          rec.bundle.horizonSparkle.visible = rec.projInFront;
+          if (rec.projInFront) {
+            rec.bundle.horizonSparkle.position.set(backX * 1.1, 0, backZ * 1.1);
+            rec.bundle.horizonSparkle.scale.set(sparkleSize, sparkleSize, 1);
+            rec.bundle.horizonSparkle.lookAt(camera.position);
+            sparkleMat.opacity = Math.min(1, (0.88 + 0.12 * c) * twinkle);
+          } else {
+            sparkleMat.opacity = 0;
+          }
+
+          // 2) Expanded radiant glow when scanned into the center of the view
+          const showExpandedGlow = rec.projInFront && c >= 0.03;
+          rec.bundle.farBeacon.visible = showExpandedGlow;
+          if (showExpandedGlow) {
+            const glowW = Math.max(2.6, visibleWidth * (0.06 + 0.25 * c));
+            rec.bundle.farBeacon.scale.set(glowW, glowW, 1);
+            rec.bundle.farBeacon.position.set(backX * 1.6, glowW * 0.15, backZ * 1.6);
+            rec.bundle.farBeacon.rotation.set(0, yawToCam, 0);
+            beaconMat.opacity = 0.9 * c;
+          } else {
+            beaconMat.opacity = 0;
+          }
+
+          // 3) Small, clearly discernible 3D model inside the expanded center glow
+          const showMiniModel = rec.projInFront && c >= 0.08;
+          rec.bundle.visual.visible = showMiniModel;
+          if (showMiniModel) {
+            const reveal = Math.min(1, (c - 0.08) / 0.92);
+            const easedReveal = reveal * reveal * (3 - 2 * reveal);
+            const baseSpan = anchor.objectType === 'giftCard' ? 0.44 : 0.48;
+            const miniWorldSpan = visibleWidth * (0.035 + 0.085 * easedReveal);
+            rec.bundle.visual.scale.setScalar(Math.max(1, miniWorldSpan / baseSpan));
+            rec.bundle.visual.rotation.set(
+              0.14,
+              yawToCam + Math.sin(elapsedSec * 1.5 + rec.sparklePhase) * 0.38,
+              0
+            );
+          } else {
+            rec.bundle.visual.scale.setScalar(1);
+          }
+
+          // 4) Floating distance & cluster badge on the focused center pin (no overlapping clutter)
+          const isHorizonFocusWinner = anchor.pinId === bestHorizonFocusId;
+          const isNonOverlappingCentered =
+            c > 0.45 &&
+            (!horizonFocusRec || Math.abs(rec.projSx - horizonFocusRec.projSx) > 0.2);
+          const targetPillOpacity =
+            rec.projInFront && (isHorizonFocusWinner || isNonOverlappingCentered)
+              ? Math.min(1, Math.max(isHorizonFocusWinner ? 0.95 : 0, c * 1.35))
+              : 0;
+
+          rec.farBeaconOpacity += (targetPillOpacity - rec.farBeaconOpacity) * Math.min(1, dt * 10);
+          const showPill = rec.farBeaconOpacity > 0.03;
+          rec.bundle.farDistanceSprite.visible = showPill;
+          if (showPill) {
+            const labelW = Math.max(3.6, visibleWidth * 0.28);
+            const labelH = labelW * (256 / 640);
+            rec.bundle.farDistanceSprite.scale.set(labelW, labelH, 1);
+            rec.bundle.farDistanceSprite.position.set(
+              0,
+              visibleWidth * 0.075 + labelH * 0.62,
+              0
+            );
+            const clusterExtra =
+              isHorizonFocusWinner && (horizonFocus?.clusterCount ?? 1) > 1
+                ? ` +${(horizonFocus?.clusterCount ?? 1) - 1}`
+                : '';
+            rec.bundle.updateFarDistanceText(`${formatDistanceFeet(realDist)}${clusterExtra}`);
+            labelMat.opacity = Math.min(1, rec.farBeaconOpacity);
+          } else {
+            labelMat.opacity = 0;
+          }
+        } else {
+          // Approaching / close-range (< 100 ft): full 1:1 physical AR model right at phone elevation
+          rec.centerScanFactor = 0;
+          rec.farBeaconOpacity = 0;
+          rec.bundle.horizonSparkle.visible = false;
+          rec.bundle.farBeacon.visible = false;
+          rec.bundle.farDistanceSprite.visible = false;
+          sparkleMat.opacity = 0;
+          beaconMat.opacity = 0;
+          labelMat.opacity = 0;
+          rec.bundle.visual.visible = true;
+          rec.bundle.groundShadow.visible = anchor.phase === 'locked' && !isBeingSummoned;
+          if (!isBeingSummoned) {
+            rec.bundle.visual.scale.setScalar(1);
+            rec.bundle.visual.rotation.set(0, rec.restingYaw, 0);
+          }
+        }
+
+        // Pulse focus halo ring facing the camera (close-range summon focus)
         const ringMat = rec.bundle.focusRing.material as THREE.MeshBasicMaterial;
         const isFocusedOrSummoning =
           focusedPinId === anchor.pinId || summoningPinId === anchor.pinId;
@@ -755,6 +923,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           nearestBearingRad: smoothedBearingRad,
           focusedPinId,
           focusedDistanceMeters,
+          horizonFocus,
           isSummoning: Boolean(summoningPinId && isSummoningRef.current),
           summonProgress: activeSummonProgress,
           cameraPosition: {

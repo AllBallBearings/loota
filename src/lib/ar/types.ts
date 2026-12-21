@@ -62,6 +62,13 @@ export interface SimulatorInput {
   heightDelta: number; // meters/sec
 }
 
+export interface ARHorizonFocusInfo {
+  pinId: string;
+  objectType: LootObjectType;
+  distanceMeters: number;
+  clusterCount: number;
+}
+
 export interface ARTelemetry {
   provider: ARTrackingMode;
   status: ARTrackingStatus;
@@ -81,6 +88,7 @@ export interface ARTelemetry {
   nearestBearingRad: number; // continuous relative angle for CSS rotation, +right
   focusedPinId: string | null;
   focusedDistanceMeters: number | null;
+  horizonFocus?: ARHorizonFocusInfo | null;
   isSummoning: boolean;
   summonProgress: number; // 0..1
   cameraPosition: WorldVec3;
