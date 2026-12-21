@@ -91,6 +91,11 @@
   transform: translate3d(-50%, -50%, 0) scale(1.12);
 }
 
+.ar-reticle--horizon {
+  opacity: 0.94;
+  transform: translate3d(-50%, -50%, 0) scale(1.06);
+}
+
 .ar-reticle__corner {
   position: absolute;
   width: 18px;
@@ -101,6 +106,10 @@
 
 .ar-reticle--locked .ar-reticle__corner {
   border-color: var(--loota-ar-gold);
+}
+
+.ar-reticle--horizon .ar-reticle__corner {
+  border-color: var(--loota-ar-gold-bright);
 }
 
 .ar-reticle__corner--tl {

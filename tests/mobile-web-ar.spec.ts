@@ -2037,4 +2037,482 @@ test.describe('Loota Mobile Web AR', () => {
 
     await context.close();
   });
+
+  test('/hunt/[huntId]/play shows quarter-mile+ loot along virtual horizon as generic sparkles, expands glow + discernible mini 3D model + focus info on center scan, and adapts to phone elevation', async ({
+    browser,
+  }) => {
+    const mockHuntId = '99999999-aaaa-4bbb-8ccc-dddddddddddd';
+    const mockUserId = 'eeeeeeee-1111-4222-8333-ffffffffffff';
+    const baseLat = 37.7749;
+    const baseLng = -122.4194;
+    const metersPerDegLat = 110992;
+    const metersPerDegLng = 88000;
+
+    // 1) Epic Gift Card at 480m (~0.30 mi) due North (0°)
+    // 2) Clustered Gold Coin right behind/beside it at 510m (~0.32 mi) N3°E (+26m E, +509m N)
+    // 3) Off-center Gold Coin at 540m (~0.34 mi) N21°E (+193m E, +504m N — visible in periphery when facing North!)
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 700 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+
+    await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 200, json: [] });
+        return;
+      }
+      await route.fulfill({ status: 201, json: { message: 'Registered', userId: mockUserId } });
+    });
+
+    await page.route(new RegExp(`/api/client/hunts/${mockHuntId}(\\?|$)`), async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: {
+          id: mockHuntId,
+          name: 'Quarter Mile Horizon Scout',
+          type: 'geolocation',
+          isCompleted: false,
+          winnerId: null,
+          creator: { id: 'host-hz', name: 'Trailhead Host' },
+          participants: [],
+          pins: [
+            {
+              id: 'hz-north-epic',
+              order: 0,
+              lat: baseLat + 480 / metersPerDegLat,
+              lng: baseLng,
+              objectType: 'giftCard',
+              collectedByUserId: null,
+            },
+            {
+              id: 'hz-north-cluster-coin',
+              order: 1,
+              lat: baseLat + 509 / metersPerDegLat,
+              lng: baseLng + 26 / metersPerDegLng,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+            {
+              id: 'hz-periphery-coin',
+              order: 2,
+              lat: baseLat + 504 / metersPerDegLat,
+              lng: baseLng + 193 / metersPerDegLng,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+          ],
+        },
+      });
+    });
+
+    await page.route(
+      new RegExp(`/api/client/hunts/${mockHuntId}/participants`),
+      async (route) => {
+        await route.fulfill({
+          status: 201,
+          json: { message: 'Joined', participationId: 'part-hz-1' },
+        });
+      }
+    );
+
+    await page.addInitScript(
+      ({ initLat, initLng }) => {
+        Object.defineProperty(navigator, 'geolocation', {
+          configurable: true,
+          value: {
+            watchPosition: (success: PositionCallback) => {
+              window.setTimeout(() => {
+                success({
+                  coords: {
+                    latitude: initLat,
+                    longitude: initLng,
+                    accuracy: 4,
+                    altitude: null,
+                    altitudeAccuracy: null,
+                    heading: null,
+                    speed: null,
+                    toJSON: () => ({}),
+                  },
+                  timestamp: Date.now(),
+                  toJSON: () => ({}),
+                } as GeolocationPosition);
+              }, 15);
+              return 1;
+            },
+            clearWatch: () => {},
+            getCurrentPosition: (success: PositionCallback) => {
+              window.setTimeout(() => {
+                success({
+                  coords: {
+                    latitude: initLat,
+                    longitude: initLng,
+                    accuracy: 4,
+                    altitude: null,
+                    altitudeAccuracy: null,
+                    heading: null,
+                    speed: null,
+                    toJSON: () => ({}),
+                  },
+                  timestamp: Date.now(),
+                  toJSON: () => ({}),
+                } as GeolocationPosition);
+              }, 15);
+            },
+          },
+        });
+
+        type SceneNode = {
+          name?: string;
+          visible?: boolean;
+          isSprite?: boolean;
+          position?: { x: number; y: number; z: number };
+          scale?: { x: number; y: number; z: number };
+          geometry?: { type?: string };
+          children?: SceneNode[];
+        };
+
+        let camY = 10.0; // Start on a hilltop at Y = 10.0m
+        let camYawRad = 0; // 0 = facing True North (-Z)
+        let threeScene: {
+          scene: { children: SceneNode[] };
+          camera: {
+            fov: number;
+            aspect: number;
+            position: { x: number; y: number; z: number; set: (x: number, y: number, z: number) => void };
+            rotation: { order: string; set: (x: number, y: number, z: number) => void };
+            updateMatrixWorld: (force?: boolean) => void;
+          };
+          renderer: {
+            toneMapping: number;
+            toneMappingExposure: number;
+            setSize: (w: number, h: number) => void;
+            setRenderTarget: (rt: unknown) => void;
+          };
+        } | null = null;
+
+        (window as unknown as Record<string, unknown>).__horizonDriver = {
+          emitTrueNorthCompass: () => {
+            const ev = new Event('deviceorientationabsolute') as Event & {
+              alpha: number;
+              beta: number;
+              gamma: number;
+              absolute: boolean;
+            };
+            ev.alpha = 0;
+            ev.beta = 88;
+            ev.gamma = 0;
+            ev.absolute = true;
+            window.dispatchEvent(ev);
+          },
+          setCameraPose: (nextYawDegClockwiseFromNorth: number, nextY: number) => {
+            // Three.js YXZ rotation.y is counter-clockwise (+left), so clockwise bearing B -> -B
+            camYawRad = (-nextYawDegClockwiseFromNorth * Math.PI) / 180;
+            camY = nextY;
+          },
+          inspectHorizonScene: () => {
+            if (!threeScene) return null;
+            const lootRoots = threeScene.scene.children.filter(
+              (c) =>
+                Array.isArray(c.children) &&
+                c.children.some((ch) => ch.name === 'horizon_sparkle')
+            );
+            const torusRing = threeScene.scene.children.find(
+              (c) => c.geometry?.type === 'TorusGeometry'
+            );
+            const items = lootRoots.map((root) => {
+              const visual = root.children!.find(
+                (ch) => ch.name === 'trailhead_coin' || ch.name === 'trailhead_giftcard'
+              )!;
+              const sparkle = root.children!.find((ch) => ch.name === 'horizon_sparkle')!;
+              const pill = root.children!.find((ch) => ch.isSprite)!;
+              // farBeacon is the remaining PlaneGeometry mesh that is not horizon_sparkle or groundShadow
+              const farBeacon = root.children!.find(
+                (ch) =>
+                  ch !== visual &&
+                  ch !== sparkle &&
+                  ch !== pill &&
+                  ch.geometry?.type === 'PlaneGeometry' &&
+                  (ch.position?.y ?? 0) >= 0
+              )!;
+              const dx = (root.position?.x ?? 0) - threeScene!.camera.position.x;
+              const dz = (root.position?.z ?? 0) - threeScene!.camera.position.z;
+              return {
+                modelName: visual.name,
+                rootY: root.position?.y ?? 0,
+                renderHorizDist: Math.hypot(dx, dz),
+                bearingDeg: Math.round(((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360),
+                sparkleVisible: Boolean(sparkle.visible),
+                sparkleScale: sparkle.scale?.x ?? 0,
+                glowVisible: Boolean(farBeacon?.visible),
+                glowScale: farBeacon?.scale?.x ?? 0,
+                visualVisible: Boolean(visual.visible),
+                visualScale: visual.scale?.x ?? 0,
+                pillVisible: Boolean(pill.visible),
+              };
+            });
+            return {
+              horizonLineRingVisible: Boolean(torusRing?.visible),
+              count: items.length,
+              items,
+            };
+          },
+        };
+
+        type PipelineMod = {
+          name: string;
+          onAttach?: (args: { GLctx: WebGL2RenderingContext | null }) => void;
+          onStart?: (args: {
+            canvas: HTMLCanvasElement;
+            canvasWidth: number;
+            canvasHeight: number;
+          }) => void;
+          onUpdate?: (frame: {
+            processCpuResult: { reality: { trackingStatus: string } };
+          }) => void;
+          onRender?: () => void;
+          onDetach?: () => void;
+        };
+        let modules: PipelineMod[] = [];
+        let rafId = 0;
+
+        (window as unknown as Record<string, unknown>).XR8 = {
+          loadChunk: async () => {},
+          XrConfig: { device: () => ({ ANY: 'any', MOBILE: 'mobile' }) },
+          XrController: {
+            configure: () => {},
+            updateCameraProjectionMatrix: () => {},
+            recenter: () => {},
+            pipelineModule: () => ({ name: 'reality' }),
+          },
+          GlTextureRenderer: {
+            pipelineModule: () => ({ name: 'gltexturerenderer', onRender: () => {} }),
+          },
+          Threejs: {
+            xrScene: () => threeScene,
+            pipelineModule: () => ({
+              name: 'threejsrenderer',
+              onStart: ({
+                canvas,
+                canvasWidth,
+                canvasHeight,
+              }: {
+                canvas: HTMLCanvasElement;
+                canvasWidth: number;
+                canvasHeight: number;
+              }) => {
+                const THREE = (
+                  window as unknown as Record<
+                    string,
+                    Record<string, new (...args: unknown[]) => unknown>
+                  >
+                ).THREE;
+                const scene = new THREE.Scene() as NonNullable<typeof threeScene>['scene'];
+                const camera = new THREE.PerspectiveCamera(
+                  60,
+                  canvasWidth / canvasHeight,
+                  0.05,
+                  400
+                ) as NonNullable<typeof threeScene>['camera'];
+                camera.rotation.order = 'YXZ';
+                const renderer = {
+                  toneMapping: 0,
+                  toneMappingExposure: 1,
+                  setSize: (w: number, h: number) => {
+                    canvas.width = w;
+                    canvas.height = h;
+                  },
+                  setRenderTarget: () => {},
+                };
+                renderer.setSize(canvasWidth, canvasHeight);
+                threeScene = { scene, camera, renderer };
+              },
+            }),
+          },
+          clearCameraPipelineModules: () => {
+            modules = [];
+          },
+          addCameraPipelineModules: (next: PipelineMod[]) => {
+            modules.push(...next);
+          },
+          run: ({ canvas }: { canvas: HTMLCanvasElement }) => {
+            const fakeGl = {
+              SCISSOR_TEST: 0x0c11,
+              FRAMEBUFFER: 0x8d40,
+              COLOR_BUFFER_BIT: 0x4000,
+              isEnabled: () => false,
+              disable: () => {},
+              enable: () => {},
+              bindFramebuffer: () => {},
+              colorMask: () => {},
+              clearColor: () => {},
+              clear: () => {},
+            } as unknown as WebGL2RenderingContext;
+            modules.forEach((m) =>
+              m.onStart?.({ canvas, canvasWidth: canvas.width, canvasHeight: canvas.height })
+            );
+            modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
+            const loop = () => {
+              if (threeScene) {
+                threeScene.camera.position.set(0, camY, 0);
+                threeScene.camera.rotation.set(0, camYawRad, 0);
+                threeScene.camera.updateMatrixWorld(true);
+              }
+              modules.forEach((m) =>
+                m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'NORMAL' } } })
+              );
+              modules.forEach((m) => m.onRender?.());
+              rafId = window.requestAnimationFrame(loop);
+            };
+            rafId = window.requestAnimationFrame(loop);
+          },
+          stop: () => {
+            window.cancelAnimationFrame(rafId);
+            modules.forEach((m) => m.onDetach?.());
+            threeScene = null;
+          },
+        };
+      },
+      { initLat: baseLat, initLng: baseLng }
+    );
+
+    await page.goto(`/hunt/${mockHuntId}/play`);
+    await page.getByTestId('ar-join-name').fill('HorizonScout');
+    await page.getByTestId('ar-join-phone').fill('5552223333');
+    await page.getByTestId('ar-join-live-btn').click();
+    await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+
+    await page.evaluate(() => {
+      const d = (window as unknown as Record<string, { emitTrueNorthCompass: () => void }>)
+        .__horizonDriver;
+      d.emitTrueNorthCompass();
+    });
+
+    // 1) Facing North (0°):
+    //  - All 3 quarter-mile+ pins (~480m–540m, beyond camera.far=400m!) render inside the frustum
+    //    on the virtual horizon ring (~68–96m) at hilltop phone elevation (~9.88m), with NO literal horizon ring line!
+    //  - Off-center pin (21° E) is a generic sparkle ONLY (visualVisible: false, glowVisible: false).
+    //  - Centered North Epic Card has a MUCH bigger glow + discernible miniature 3D model + HUD focus badge!
+    await expect(page.getByTestId('ar-horizon-focus-badge')).toContainText(
+      /Epic Card · 0\.30 mi \(\+1 nearby\)/,
+      { timeout: 6000 }
+    );
+    await expect(page.getByTestId('ar-summon-button')).toBeHidden();
+
+    const northSnap = await page.evaluate(() => {
+      const d = (
+        window as unknown as Record<
+          string,
+          {
+            inspectHorizonScene: () => {
+              horizonLineRingVisible: boolean;
+              count: number;
+              items: Array<{
+                modelName: string;
+                rootY: number;
+                renderHorizDist: number;
+                bearingDeg: number;
+                sparkleVisible: boolean;
+                sparkleScale: number;
+                glowVisible: boolean;
+                glowScale: number;
+                visualVisible: boolean;
+                visualScale: number;
+                pillVisible: boolean;
+              }>;
+            };
+          }
+        >
+      ).__horizonDriver;
+      return d.inspectHorizonScene();
+    });
+
+    expect(northSnap.horizonLineRingVisible).toBe(false);
+    expect(northSnap.count).toBe(3);
+
+    const northEpic = northSnap.items.find((i) => i.modelName === 'trailhead_giftcard')!;
+    const peripheryCoin = northSnap.items.find((i) => i.bearingDeg >= 18)!;
+
+    // Projected cleanly inside camera.far (400m) along virtual horizon at phone elevation (10.0 - 0.12 = 9.88m)
+    expect(northEpic.renderHorizDist).toBeGreaterThan(68);
+    expect(northEpic.renderHorizDist).toBeLessThan(100);
+    expect(northEpic.rootY).toBeCloseTo(9.88, 1);
+
+    // Off-center pin is ONLY a generic sparkle (no 3D model, no big glow, no label clutter)
+    expect(peripheryCoin.sparkleVisible).toBe(true);
+    expect(peripheryCoin.visualVisible).toBe(false);
+    expect(peripheryCoin.glowVisible).toBe(false);
+    expect(peripheryCoin.pillVisible).toBe(false);
+
+    // Centered pin has expanded glow + enlarged sparkle + discernible miniature 3D model (>10x base 1x scale) + pill
+    expect(northEpic.glowVisible).toBe(true);
+    expect(northEpic.glowScale).toBeGreaterThan(peripheryCoin.sparkleScale * 3.5);
+    expect(northEpic.sparkleScale).toBeGreaterThan(peripheryCoin.sparkleScale * 2.2);
+    expect(northEpic.visualVisible).toBe(true);
+    expect(northEpic.visualScale).toBeGreaterThan(10);
+    expect(northEpic.pillVisible).toBe(true);
+
+    // 2) Scan phone right to bearing 21° East AND descend 25 ft (7.62m) to camera Y = 2.38m:
+    //    - Formerly off-center sparkle blooms into big glow + discernible 3D Gold Coin!
+    //    - North pins revert to off-center sparkles!
+    //    - All horizon objects smoothly adapt down 25 ft to the new phone elevation (~2.26m)!
+    await page.evaluate(() => {
+      const d = (
+        window as unknown as Record<
+          string,
+          { setCameraPose: (yawDeg: number, y: number) => void }
+        >
+      ).__horizonDriver;
+      d.setCameraPose(21, 2.38);
+    });
+
+    await expect(page.getByTestId('ar-horizon-focus-badge')).toContainText(
+      /Gold Coin · 0\.34 mi/,
+      { timeout: 5000 }
+    );
+
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const d = (
+              window as unknown as Record<
+                string,
+                {
+                  inspectHorizonScene: () => {
+                    items: Array<{
+                      modelName: string;
+                      bearingDeg: number;
+                      rootY: number;
+                      visualVisible: boolean;
+                      glowVisible: boolean;
+                    }>;
+                  };
+                }
+              >
+            ).__horizonDriver;
+            const snap = d.inspectHorizonScene();
+            const eastCoin = snap.items.find((i) => i.bearingDeg >= 18)!;
+            const oldNorth = snap.items.find((i) => i.modelName === 'trailhead_giftcard')!;
+            return {
+              eastVisual: eastCoin.visualVisible,
+              eastGlow: eastCoin.glowVisible,
+              oldNorthVisual: oldNorth.visualVisible,
+              adaptedToPhoneLevel: Math.abs(eastCoin.rootY - 2.26) < 0.25,
+            };
+          }),
+        { timeout: 5000 }
+      )
+      .toEqual({
+        eastVisual: true,
+        eastGlow: true,
+        oldNorthVisual: false,
+        adaptedToPhoneLevel: true,
+      });
+
+    await context.close();
+  });
 });
+

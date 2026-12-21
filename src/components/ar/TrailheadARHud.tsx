@@ -160,7 +160,15 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
       )}
 
       {/* Center screen aiming hotspot brackets */}
-      <div className={`ar-reticle ${isFocused ? 'ar-reticle--locked' : ''}`}>
+      <div
+        className={`ar-reticle ${
+          isFocused
+            ? 'ar-reticle--locked'
+            : telemetry?.horizonFocus
+              ? 'ar-reticle--horizon'
+              : ''
+        }`}
+      >
         <span className="ar-reticle__corner ar-reticle__corner--tl" />
         <span className="ar-reticle__corner ar-reticle__corner--tr" />
         <span className="ar-reticle__corner ar-reticle__corner--bl" />
@@ -502,6 +510,36 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                           : 'Weak Indoor GPS · Tap to Retry'}
                     </span>
                   </button>
+                ) : telemetry?.horizonFocus ? (
+                  <div
+                    className="ar-distance-badge"
+                    style={{
+                      background:
+                        telemetry.horizonFocus.objectType === 'giftCard'
+                          ? DESIGN_TOKENS.colors.epicSoft
+                          : DESIGN_TOKENS.colors.goldSoft,
+                    }}
+                    data-testid="ar-horizon-focus-badge"
+                  >
+                    <Icons.Target
+                      size={14}
+                      weight="fill"
+                      color={
+                        telemetry.horizonFocus.objectType === 'giftCard'
+                          ? DESIGN_TOKENS.colors.epic
+                          : DESIGN_TOKENS.colors.blaze
+                      }
+                    />
+                    <span>
+                      {telemetry.horizonFocus.objectType === 'giftCard'
+                        ? 'Epic Card'
+                        : 'Gold Coin'}{' '}
+                      · {formatDistanceFeet(telemetry.horizonFocus.distanceMeters)}
+                      {telemetry.horizonFocus.clusterCount > 1
+                        ? ` (+${telemetry.horizonFocus.clusterCount - 1} nearby)`
+                        : ''}
+                    </span>
+                  </div>
                 ) : (
                   <div className="ar-distance-badge">
                     <Icons.Adventure size={14} weight="fill" color={DESIGN_TOKENS.colors.sky} />
