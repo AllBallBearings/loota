@@ -66,6 +66,9 @@ export class SensorFusionProvider implements ARTrackingProvider {
   private hasQuatInit = false;
   private cameraPos = new THREE.Vector3(0, 1.6, 0);
   private targetCameraPos = new THREE.Vector3(0, 1.6, 0);
+  private maxDpr = 1.5;
+  private targetFps = 60;
+  private resizeFn: (() => void) | null = null;
   private stopped = false;
 
   constructor(sensorHub: SensorHub) {
@@ -76,13 +79,17 @@ export class SensorFusionProvider implements ARTrackingProvider {
     container: HTMLElement;
     canvas: HTMLCanvasElement;
     callbacks: ARTrackingProviderCallbacks;
+    maxDpr?: number;
+    targetFps?: number;
     onSceneReady: (ctx: {
       scene: THREE.Scene;
       camera: THREE.PerspectiveCamera;
       renderer: THREE.WebGLRenderer;
     }) => void;
   }): Promise<void> {
-    const { container, canvas, callbacks, onSceneReady } = params;
+    const { container, canvas, callbacks, maxDpr = 1.5, targetFps = 60, onSceneReady } = params;
+    this.maxDpr = Math.max(0.75, Math.min(2, maxDpr));
+    this.targetFps = Math.max(4, Math.min(60, targetFps));
     callbacks.onStatusChange?.('initializing', 'Starting camera & sensor fusion…');
 
     const cleanups: Array<() => void> = [];
@@ -162,9 +169,9 @@ export class SensorFusionProvider implements ARTrackingProvider {
       canvas,
       alpha: true,
       antialias: true,
-      powerPreference: 'high-performance',
+      powerPreference: 'default',
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.maxDpr));
     renderer.setSize(width, height, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
@@ -197,21 +204,32 @@ export class SensorFusionProvider implements ARTrackingProvider {
       this.camera.aspect = w / h;
       this.camera.fov = coveredVideoFov(w, h, this.videoEl?.videoWidth ?? 0, this.videoEl?.videoHeight ?? 0);
       this.camera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.maxDpr));
       this.renderer.setSize(w, h, false);
     };
+    this.resizeFn = resize;
     if (this.videoEl) this.videoEl.onresize = resize;
     this.resizeObserver = new ResizeObserver(resize);
     this.resizeObserver.observe(container);
 
     callbacks.onStatusChange?.('initializing', 'Waiting for motion access. Check browser permissions.');
 
-    // 3. Render loop with frame-rate independent smoothing
+    // 3. Render loop with frame-rate independent smoothing + battery-saving frame pacing
     let lastTime = performance.now();
     this.lastFrameMs = lastTime;
     const rawQuat = new THREE.Quaternion();
 
     const tick = (now: number) => {
       this.rafId = window.requestAnimationFrame(tick);
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+
+      const minFrameMs = this.targetFps < 60 ? 1000 / Math.max(4, this.targetFps) - 2 : 0;
+      if (minFrameMs > 0 && now - lastTime < minFrameMs) {
+        return;
+      }
+
       const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       this.lastFrameMs = now;
@@ -259,6 +277,17 @@ export class SensorFusionProvider implements ARTrackingProvider {
     this.rafId = window.requestAnimationFrame(tick);
   }
 
+  public setMaxDpr(maxDpr: number): void {
+    const next = Math.max(0.75, Math.min(2, maxDpr));
+    if (Math.abs(next - this.maxDpr) < 0.01) return;
+    this.maxDpr = next;
+    this.resizeFn?.();
+  }
+
+  public setTargetFps(fps: number): void {
+    this.targetFps = Math.max(4, Math.min(60, fps));
+  }
+
   public isCameraHealthy(): boolean {
     if (this.contextLost || this.rafId === null) return false;
     const now = performance.now();
@@ -285,6 +314,7 @@ export class SensorFusionProvider implements ARTrackingProvider {
 
   public stop(): void {
     this.stopped = true;
+    this.resizeFn = null;
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;

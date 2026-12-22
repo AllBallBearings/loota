@@ -40,6 +40,7 @@ export interface ARViewportProps {
   preferredMode: ARTrackingMode;
   coinStyle: CoinStyle;
   showHorizon: boolean;
+  powerSaver?: boolean;
   isSummoning: boolean;
   recenterNonce: number;
   cameraRestartNonce?: number;
@@ -77,6 +78,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
   preferredMode,
   coinStyle,
   showHorizon,
+  powerSaver = false,
   isSummoning,
   recenterNonce,
   cameraRestartNonce = 0,
@@ -95,6 +97,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
   // Latest reactive props stored in refs so the 60fps loop never restarts on HUD changes
   const isSummoningRef = useRef(isSummoning);
   const showHorizonRef = useRef(showHorizon);
+  const powerSaverRef = useRef(powerSaver);
   const onTelemetryRef = useRef(onTelemetry);
   const onPinCollectedRef = useRef(onPinCollected);
   const onFocusChangeRef = useRef(onFocusChange);
@@ -109,6 +112,12 @@ export const ARViewport: React.FC<ARViewportProps> = ({
   useEffect(() => {
     showHorizonRef.current = showHorizon;
   }, [showHorizon]);
+
+  useEffect(() => {
+    powerSaverRef.current = powerSaver;
+    providerRef.current?.setMaxDpr?.(powerSaver ? 1.0 : 1.5);
+    providerRef.current?.setTargetFps?.(powerSaver ? 30 : 60);
+  }, [powerSaver]);
 
   useEffect(() => {
     onTelemetryRef.current = onTelemetry;
@@ -222,6 +231,15 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     let renderedStyle = coinStyleRef.current;
     let aligned = false;
     let stableSeconds = 0;
+    let gpsWarmupElapsedSec = 0;
+    let lowLightLimitedSec = 0;
+    let loweredPhoneSec = 0;
+    let pocketSleeping = false;
+    let lastLogicRunMs = 0;
+    let accumulatedDt = 0;
+    let lastNearestDist = Infinity;
+    let lastAdaptiveFps = powerSaverRef.current ? 30 : 60;
+    let lastTelemetryStateKey = '';
     let headingSin = 0;
     let headingCos = 0;
     let lastHeadingTime = 0;
@@ -248,6 +266,14 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     let lastTelemetryPush = 0;
     let cameraFrozen = false;
     let postStartReady = false;
+
+    const wakeFromPocketSleep = () => {
+      if (pocketSleeping || loweredPhoneSec > 0) {
+        pocketSleeping = false;
+        loweredPhoneSec = 0;
+      }
+    };
+    window.addEventListener('pointerdown', wakeFromPocketSleep, { passive: true });
 
     const setCameraFrozen = (nextFrozen: boolean, reason?: string) => {
       if (activeMode === 'simulator') return;
@@ -317,6 +343,10 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       for (const id of entities.keys()) removeEntity(id);
       aligned = false;
       stableSeconds = 0;
+      gpsWarmupElapsedSec = 0;
+      lowLightLimitedSec = 0;
+      loweredPhoneSec = 0;
+      pocketSleeping = false;
       headingSin = headingCos = lastHeadingTime = 0;
       smoothedBearingRad = 0;
       lastWalkUp.clear();
@@ -340,17 +370,51 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     };
 
     const onFrame = (
-      dt: number,
+      rawDt: number,
       camera: THREE.PerspectiveCamera,
       scene: THREE.Scene
     ) => {
       if (disposed) return;
 
+      const nowMs = performance.now();
+      totalFrames += 1;
+      lastFrameAtMs = nowMs;
+      postStartReady = true;
+
+      const simulated = activeMode === 'simulator';
+      const farMinDistForPower = AR_GAMEPLAY_CONFIG.tracking.farBeaconMinDistanceMeters;
+      const shouldThrottle30Fps =
+        !simulated &&
+        !isSummoningRef.current &&
+        (powerSaverRef.current || (aligned && lastNearestDist > farMinDistForPower));
+      const desiredFps = pocketSleeping ? 4 : shouldThrottle30Fps ? 30 : 60;
+      if (desiredFps !== lastAdaptiveFps) {
+        lastAdaptiveFps = desiredFps;
+        providerRef.current?.setTargetFps?.(desiredFps);
+      }
+
+      accumulatedDt += rawDt;
+      const minLogicIntervalMs = pocketSleeping ? 220 : shouldThrottle30Fps ? 30 : 0;
+      if (minLogicIntervalMs > 0 && lastLogicRunMs > 0 && nowMs - lastLogicRunMs < minLogicIntervalMs) {
+        // Still check if the user raised the phone from Pocket Saver so waking feels instant
+        if (pocketSleeping) {
+          camera.getWorldDirection(camForward);
+          if (camForward.y > -0.65) {
+            pocketSleeping = false;
+            loweredPhoneSec = 0;
+          } else {
+            return;
+          }
+        } else {
+          return;
+        }
+      }
+      lastLogicRunMs = nowMs;
+      const dt = Math.min(0.25, accumulatedDt);
+      accumulatedDt = 0;
+
       elapsedSec += dt;
       frameCount += 1;
-      totalFrames += 1;
-      lastFrameAtMs = performance.now();
-      postStartReady = true;
 
       if (
         cameraFrozen &&
@@ -378,13 +442,47 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       const horizontal = Math.hypot(camForward.x, camForward.z);
       if (horizontal > 0.25) cameraYawRad = Math.atan2(camForward.x, -camForward.z);
 
-      const simulated = activeMode === 'simulator';
+      // Pocket Saver: auto-dim and throttle when phone is lowered steeply toward ground for >= 3s
+      if (!simulated && aligned && !cameraFrozen && !isSummoningRef.current) {
+        if (camForward.y < -0.82) {
+          loweredPhoneSec += dt;
+          if (loweredPhoneSec >= 3.0) {
+            pocketSleeping = true;
+          }
+        } else if (camForward.y > -0.65) {
+          loweredPhoneSec = 0;
+          pocketSleeping = false;
+        }
+      } else {
+        loweredPhoneSec = 0;
+        pocketSleeping = false;
+      }
+
+      // Track sustained low-light SLAM failures so HUD can offer a one-tap switch to Gyro mode
+      if (activeMode === '8thwall' && status === 'limited' && !cameraFrozen) {
+        lowLightLimitedSec += dt;
+      } else if (status === 'tracking' || activeMode !== '8thwall') {
+        lowLightLimitedSec = 0;
+      }
+
       const sensors = simulated ? simulatorSensors : sensorHub;
       const gpsFix = sensors.getWeightedGpsFix();
       const heading = simulated ? null : sensorHub.getLatestHeading();
       const headingDeg = heading?.headingDeg ?? null;
-      let waiting = cameraFrozen ? 'Camera paused.' : status !== 'tracking' ? statusDetail : '';
-      if (cameraFrozen || status !== 'tracking' || (!aligned && horizontal < 0.25)) {
+
+      // Advance GPS warmup independently of SLAM flickers so dark scenes never trap a valid GPS fix
+      if (!aligned && !simulated && gpsFix) {
+        gpsWarmupElapsedSec += dt;
+      }
+
+      let waiting = cameraFrozen
+        ? 'Camera paused.'
+        : pocketSleeping
+          ? 'Pocket Saver active · Raise phone to resume AR'
+          : status !== 'tracking'
+            ? statusDetail
+            : '';
+      if (cameraFrozen || pocketSleeping || status !== 'tracking' || (!aligned && horizontal < 0.25)) {
         stableSeconds = 0;
         if (!aligned) headingSin = headingCos = lastHeadingTime = 0;
         waiting ||= 'Hold your phone upright to align.';
@@ -402,8 +500,13 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           lastHeadingTime = heading.timestamp;
         }
         const warmup = AR_GAMEPLAY_CONFIG.tracking.gpsWarmupMaxMs / 1000;
-        if (hunt.type === 'geolocation' && (!gpsFix || (gpsFix.accuracy > 10 && stableSeconds < warmup))) {
-          waiting = 'Waiting for GPS. Check precise location access.';
+        if (
+          hunt.type === 'geolocation' &&
+          (!gpsFix || (gpsFix.accuracy > 10 && gpsWarmupElapsedSec < warmup))
+        ) {
+          waiting =
+            (!gpsFix && sensors.getGpsError()) ||
+            'Waiting for GPS. Check precise location access.';
         } else if (stableSeconds < 0.3 || (!lastHeadingTime && stableSeconds < 1.2)) {
           waiting = 'Hold steady to align.';
         }
@@ -887,6 +990,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         summoningPinId = null;
       }
 
+      lastNearestDist = nearestDist;
+
       // Compute relative horizontal bearing to nearest loot for 3D compass needle
       if (nearestWorldPos) {
         const dx = nearestWorldPos.x - camera.position.x;
@@ -897,22 +1002,32 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         smoothedBearingRad += shortestAngleDeltaRad(smoothedBearingRad, targetBearing) * gain;
       }
 
-      // Push throttled telemetry (~10 Hz) to React HUD
-      const nowMs = performance.now();
-      if (nowMs - lastTelemetryPush >= 100) {
+      // Push throttled telemetry (~4.5 Hz normal, ~2.8 Hz in Battery Saver) to reduce React/SVG churn,
+      // while pushing IMMEDIATELY on state transitions (focus lock, summon, tracking/GPS status, low-light, pocket sleep).
+      const effectiveStatus: ARTrackingStatus =
+        waiting && status === 'tracking' ? 'initializing' : status;
+      const effectiveGpsStatus = sensors.getGpsStatus();
+      const coarseAcc = sensors.getCoarseGpsAccuracy();
+      const lowLightSuggested = lowLightLimitedSec >= 4.0;
+      const telemetryStateKey = `${effectiveStatus}|${effectiveGpsStatus}|${coarseAcc ?? ''}|${focusedPinId ?? ''}|${horizonFocus?.pinId ?? ''}|${Boolean(summoningPinId && isSummoningRef.current)}|${pocketSleeping}|${lowLightSuggested}|${powerSaverRef.current}|${anchors.length}`;
+      const telemetryIntervalMs = powerSaverRef.current || pocketSleeping ? 350 : 220;
+      if (
+        telemetryStateKey !== lastTelemetryStateKey ||
+        nowMs - lastTelemetryPush >= telemetryIntervalMs
+      ) {
+        lastTelemetryStateKey = telemetryStateKey;
         lastTelemetryPush = nowMs;
-        const activeAnchors = anchors.filter(
-          (a) => !a.collected
-        );
+        const activeAnchors = anchors.filter((a) => !a.collected);
         const telemetryPayload: ARTelemetry = {
           provider: activeMode,
-          status: waiting && status === 'tracking' ? 'initializing' : status,
+          status: effectiveStatus,
           statusDetail: waiting || statusDetail,
           manualNorth: !simulated && !lastHeadingTime && !engine.isWalkCalibrated(),
           fps: currentFps,
           gpsFix,
-          gpsStatus: sensors.getGpsStatus(),
+          gpsStatus: effectiveGpsStatus,
           gpsError: sensors.getGpsError(),
+          coarseGpsAccuracyMeters: coarseAcc,
           headingDeg,
           yawOffsetDeg: engine.getSlamToNorthYawDeg(),
           walkCalibrated: engine.isWalkCalibrated(),
@@ -924,6 +1039,9 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           focusedPinId,
           focusedDistanceMeters,
           horizonFocus,
+          lowLightLimitedSec,
+          pocketSleeping,
+          powerSaver: powerSaverRef.current,
           isSummoning: Boolean(summoningPinId && isSummoningRef.current),
           summonProgress: activeSummonProgress,
           cameraPosition: {
@@ -1077,6 +1195,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
           await provider.start({
             container,
             canvas,
+            maxDpr: powerSaverRef.current ? 1.0 : 1.5,
+            targetFps: powerSaverRef.current ? 30 : 60,
             callbacks: {
               onFrame,
               onStatusChange: (nextStatus, detail) => {
@@ -1140,6 +1260,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     return () => {
       disposed = true;
       recenterRef.current = null;
+      window.removeEventListener('pointerdown', wakeFromPocketSleep);
       for (const id of entities.keys()) removeEntity(id);
       for (const template of templates.values()) disposeLootResources(template);
       if (horizonRing) disposeLootResources(horizonRing);
