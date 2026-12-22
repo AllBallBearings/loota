@@ -181,6 +181,8 @@ body.ar-viewport-locked {
 }
 
 .ar-hud-top {
+  position: relative;
+  z-index: 26;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -383,13 +385,8 @@ body.ar-viewport-locked {
 .ar-hud-bottom {
   display: flex;
   align-items: flex-end;
-  justify-content: space-between;
+  justify-content: center;
   gap: 6px;
-}
-
-.ar-hud-bottom > :first-child,
-.ar-hud-bottom > :last-child {
-  margin-bottom: 48px;
 }
 
 .ar-hud-center {
@@ -1033,4 +1030,184 @@ body.ar-viewport-locked {
   width: min(360px, 100%);
   margin: 0 auto;
 }
+
+/* Consolidated AR Settings / Calibration / Tools Menu */
+.ar-menu-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  background: rgba(22, 38, 29, 0.28);
+  pointer-events: auto;
+}
+
+.ar-menu-panel {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 58px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  z-index: 27;
+  transform: translateZ(0);
+  width: min(336px, calc(100vw - 24px));
+  max-height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 76px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px;
+  font-size: 12.5px;
+  pointer-events: auto;
+}
+
+.ar-menu-panel--bottom {
+  top: auto;
+  right: auto;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+  transform: translate3d(-50%, 0, 0);
+  width: min(352px, calc(100vw - 24px));
+  max-height: 62%;
+}
+
+.ar-menu-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ar-menu-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ar-menu-title {
+  font-family: var(--font-bricolage, system-ui, sans-serif);
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--loota-ar-ink);
+  line-height: 1.15;
+}
+
+.ar-menu-sub {
+  font-family: var(--font-jetbrains-mono, monospace);
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--loota-ar-ink3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ar-menu-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1.5px solid rgba(22, 38, 29, 0.12);
+}
+
+.ar-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ar-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  background: var(--loota-ar-surface-alt);
+  color: var(--loota-ar-ink);
+  border: 2px solid var(--loota-ar-ink);
+  border-radius: 13px;
+  box-shadow: 0 2.5px 0 var(--loota-ar-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 90ms ease, box-shadow 90ms ease, background 120ms ease;
+}
+
+.ar-menu-item:active {
+  transform: translateY(1.5px);
+  box-shadow: 0 1px 0 var(--loota-ar-ink);
+}
+
+.ar-menu-item--highlight {
+  background: var(--loota-ar-meadow-soft);
+}
+
+.ar-menu-item--warn {
+  background: var(--loota-ar-gold-soft);
+}
+
+.ar-menu-item__left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.ar-menu-item__icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--loota-ar-surface);
+  border: 1.5px solid var(--loota-ar-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--loota-ar-ink);
+}
+
+.ar-menu-item__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ar-menu-item__label {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--loota-ar-ink);
+}
+
+.ar-menu-item__desc {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--loota-ar-ink3);
+  line-height: 1.25;
+  margin-top: 1px;
+}
+
+.ar-menu-toggles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.ar-menu-divider {
+  height: 1.5px;
+  background: rgba(22, 38, 29, 0.12);
+  margin: 10px 0 8px;
+}
+
+.ar-menu-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--loota-ar-meadow);
+  flex-shrink: 0;
+}
+
+.ar-menu-dot--warn {
+  background: var(--loota-ar-gold);
+}
+
 

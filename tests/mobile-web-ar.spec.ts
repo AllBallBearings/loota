@@ -37,13 +37,15 @@ test.describe('Loota Mobile Web AR', () => {
 
     await expect(page.getByTestId('ar-remaining-count')).toHaveText('3');
 
+    await page.getByTestId('ar-menu-btn').click();
     await page.getByTestId('ar-recenter-btn').click();
     await page.getByTestId('ar-realign-snap-btn').click();
     await page.getByRole('button', { name: 'Close alignment panel' }).click();
     await expect(page.getByTestId('ar-collected-count')).toHaveText('0');
     await expect(summonBtn).toBeVisible();
 
-    // Open AR Tools debug drawer and verify controls
+    // Open AR Tools & Debug submenu inside unified Menu and verify controls
+    await page.getByTestId('ar-menu-btn').click();
     await page.getByTestId('ar-debug-toggle').click();
     await expect(page.getByTestId('ar-debug-panel')).toBeVisible();
   });
@@ -336,7 +338,9 @@ test.describe('Loota Mobile Web AR', () => {
     await page.goto('/ar-lab');
     await page.getByTestId('ar-lab-launch-8thwall').click();
     await expect(page.getByTestId('ar-lab-active')).toBeVisible();
+    await page.getByTestId('ar-menu-btn').click();
     await expect(page.getByTestId('ar-provider-badge')).toContainText('6DoF SLAM');
+    await page.getByTestId('ar-menu-btn').click();
     const setTracking = (status: string) => page.evaluate((trackingStatus) => {
       (window as unknown as { __xr8TestState: { trackingStatus: string } }).__xr8TestState.trackingStatus = trackingStatus;
     }, status);
@@ -465,7 +469,8 @@ test.describe('Loota Mobile Web AR', () => {
         canvasRectHeight: 760,
       });
 
-    // 6. Toggling Battery Saver in AR Tools drops canvas resolution dynamically to 1.0x DPR (393x760)
+    // 6. Toggling Battery Saver in AR Tools submenu drops canvas resolution dynamically to 1.0x DPR (393x760)
+    await page.getByTestId('ar-menu-btn').click();
     await page.getByTestId('ar-debug-toggle').click();
     await page.getByTestId('ar-power-saver-toggle').click();
 
@@ -807,7 +812,9 @@ test.describe('Loota Mobile Web AR', () => {
     await page.getByTestId('ar-join-phone').fill('5559876543');
     await page.getByTestId('ar-join-live-btn').click();
     await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+    await page.getByTestId('ar-menu-btn').click();
     await expect(page.getByTestId('ar-provider-badge')).toContainText('6DoF SLAM');
+    await page.getByTestId('ar-menu-btn').click();
 
     // Seed initial North compass heading and verify iOS invalid compass (-1) is ignored
     await page.evaluate(() => {
@@ -898,7 +905,8 @@ test.describe('Loota Mobile Web AR', () => {
       (window as unknown as Record<string, string>).__noReloadToken = 'still-same-session';
     });
 
-    // Open on-screen Align panel
+    // Open on-screen Align submenu via unified Menu
+    await page.getByTestId('ar-menu-btn').click();
     await page.getByTestId('ar-recenter-btn').click();
     await expect(page.getByTestId('ar-align-panel')).toBeVisible();
 
@@ -1224,7 +1232,9 @@ test.describe('Loota Mobile Web AR', () => {
     await page.getByTestId('ar-join-phone').fill('5552223333');
     await page.getByTestId('ar-join-live-btn').click();
     await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+    await page.getByTestId('ar-menu-btn').click();
     await expect(page.getByTestId('ar-provider-badge')).toContainText('6DoF SLAM');
+    await page.getByTestId('ar-menu-btn').click();
 
     // Save session token and initial canvas reference to prove zero page reload + fresh WebGL canvas
     await page.evaluate(() => {
@@ -1685,12 +1695,14 @@ test.describe('Loota Mobile Web AR', () => {
     });
     await enableBtn.click();
 
-    // 5. All 5 Home Test pins spawn, GPS ±28m appears, and nearby Gold Coin locks into Hold to Summon!
+    // 5. All 5 Home Test pins spawn, GPS ±28m appears in the Menu, and nearby Gold Coin locks into Hold to Summon!
+    await expect(page.getByTestId('ar-summon-button')).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId('ar-focus-badge')).toContainText('Gold Coin');
+    await page.getByTestId('ar-menu-btn').click();
     await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS ±28m', {
       timeout: 5000,
     });
-    await expect(page.getByTestId('ar-summon-button')).toBeVisible({ timeout: 5000 });
-    await expect(page.getByTestId('ar-focus-badge')).toContainText('Gold Coin');
+    await page.getByTestId('ar-menu-btn').click();
     const anchorCount = await page.evaluate(() => {
       const dbg = (window as unknown as Record<string, { anchors?: unknown[] }>)
         .__LOOTA_AR_DEBUG__;
@@ -2805,16 +2817,19 @@ test.describe('Loota Mobile Web AR', () => {
     });
     await expect(page.getByTestId('ar-tracking-hint')).toContainText(/Enable Precise Location/i);
 
-    // 2. Precise GPS arrives (5m) -> AR aligns cleanly & offers Walk Saver for 0.30 mi distant loot!
+    // 2. Precise GPS arrives (5m) -> live HUD declutters GPS warning chip; Menu shows GPS ±5m & Walk Saver!
     await page.evaluate(() => {
       const d = (window as unknown as Record<string, { emitGps: (n: number, acc: number) => void }>)
         .__powerDriver;
       d.emitGps(0, 5);
     });
+    await expect(page.getByTestId('ar-gps-status-chip')).toBeHidden({ timeout: 5000 });
+    await page.getByTestId('ar-menu-btn').click();
     await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS ±5m', {
       timeout: 5000,
     });
     await expect(page.getByTestId('ar-walk-mode-btn')).toContainText('Walk Saver');
+    await page.getByTestId('ar-menu-btn').click();
 
     // 3. Pocket Saver: pitch camera steeply down at ground (-75° -> camForward.y ~ -0.96) for > 3s
     await page.evaluate(() => {
@@ -3118,24 +3133,25 @@ test.describe('Loota Mobile Web AR', () => {
     await page.getByTestId('ar-gps-status-chip').click();
     await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Coarse GPS ±3200m');
 
-    // 4. Emit precise GPS (6m) so GPS chip + Walk Saver + Mini Radar are all visible together
+    // 4. Emit precise GPS (6m) -> live gameplay HUD stays uncluttered (no provider/GPS/Walk Saver/Align/Tools clutter!)
     await page.evaluate(() => {
       const d = (window as unknown as Record<string, { emitPrecise: () => void }>).__layoutTestGps;
       d.emitPrecise();
     });
-    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS ±6m', {
-      timeout: 5000,
-    });
-    await expect(page.getByTestId('ar-walk-mode-btn')).toBeVisible();
+    await expect(page.getByTestId('ar-gps-status-chip')).toBeHidden({ timeout: 5000 });
+    await expect(page.getByTestId('ar-menu-btn')).toBeVisible();
     await expect(page.getByTestId('ar-miniradar')).toBeVisible();
+    await expect(page.getByTestId('ar-compass')).toBeVisible();
+    await expect(page.getByTestId('ar-provider-badge')).toBeHidden();
+    await expect(page.getByTestId('ar-recenter-btn')).toBeHidden();
+    await expect(page.getByTestId('ar-debug-toggle')).toBeHidden();
+    await expect(page.getByTestId('ar-walk-mode-btn')).toBeHidden();
 
-    // 5. Verify document viewport lock + zero top/right clipping + zero overlap between Walk Saver & Mini Radar
+    // 5. Verify document viewport lock + zero top/right clipping + zero overlap between Menu row & Mini Radar
     const hudLayout = await page.evaluate(() => {
       const progress = document.querySelector('[data-testid="ar-progress-card"]')!.getBoundingClientRect();
-      const provider = document.querySelector('[data-testid="ar-provider-badge"]')!.getBoundingClientRect();
+      const menuBtn = document.querySelector('[data-testid="ar-menu-btn"]')!.getBoundingClientRect();
       const exitBtn = document.querySelector('button[aria-label="Exit AR"]')!.getBoundingClientRect();
-      const gpsChip = document.querySelector('[data-testid="ar-gps-status-chip"]')!.getBoundingClientRect();
-      const walkBtn = document.querySelector('[data-testid="ar-walk-mode-btn"]')!.getBoundingClientRect();
       const radar = document.querySelector('[data-testid="ar-miniradar"]')!.getBoundingClientRect();
       return {
         locked:
@@ -3143,10 +3159,8 @@ test.describe('Loota Mobile Web AR', () => {
           document.body.classList.contains('ar-viewport-locked'),
         vw: window.innerWidth,
         progress,
-        provider,
+        menuBtn,
         exitBtn,
-        gpsChip,
-        walkBtn,
         radar,
       };
     });
@@ -3154,15 +3168,38 @@ test.describe('Loota Mobile Web AR', () => {
     expect(hudLayout.locked).toBe(true);
     expect(hudLayout.progress.top).toBeGreaterThanOrEqual(12);
     expect(hudLayout.progress.left).toBeGreaterThanOrEqual(8);
-    expect(hudLayout.provider.top).toBeGreaterThanOrEqual(12);
+    expect(hudLayout.menuBtn.top).toBeGreaterThanOrEqual(12);
     expect(hudLayout.exitBtn.top).toBeGreaterThanOrEqual(12);
     expect(hudLayout.exitBtn.right).toBeLessThanOrEqual(hudLayout.vw - 4);
-    expect(hudLayout.progress.right).toBeLessThanOrEqual(hudLayout.provider.left);
-    // Chips and mini radar stack cleanly downward with zero vertical overlap!
-    expect(hudLayout.gpsChip.top).toBeGreaterThanOrEqual(hudLayout.provider.bottom);
-    expect(hudLayout.walkBtn.top).toBeGreaterThanOrEqual(hudLayout.gpsChip.bottom);
-    expect(hudLayout.radar.top).toBeGreaterThanOrEqual(hudLayout.walkBtn.bottom);
+    expect(hudLayout.progress.right).toBeLessThanOrEqual(hudLayout.menuBtn.left);
+    expect(hudLayout.radar.top).toBeGreaterThanOrEqual(hudLayout.menuBtn.bottom);
     expect(hudLayout.radar.right).toBeLessThanOrEqual(hudLayout.vw - 4);
+
+    // 6. Verify unified Menu exposes GPS status, Sound/Radar toggles, GPS Alignment submenu, and AR Tools submenu
+    await page.getByTestId('ar-menu-btn').click();
+    await expect(page.getByTestId('ar-menu-panel')).toBeVisible();
+    await expect(page.getByTestId('ar-provider-badge')).toContainText('6DoF SLAM');
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS ±6m');
+    await expect(page.getByTestId('ar-walk-mode-btn')).toBeVisible();
+    await expect(page.getByTestId('ar-menu-mute-btn')).toContainText('Sound: ON');
+    await page.getByTestId('ar-menu-mute-btn').click();
+    await expect(page.getByTestId('ar-menu-mute-btn')).toContainText('Sound: OFF');
+    await page.getByTestId('ar-menu-radar-btn').click();
+    await expect(page.getByTestId('ar-miniradar')).toBeHidden();
+    await page.getByTestId('ar-menu-radar-btn').click();
+    await expect(page.getByTestId('ar-miniradar')).toBeVisible();
+
+    // Submenu 1: GPS Alignment
+    await page.getByTestId('ar-recenter-btn').click();
+    await expect(page.getByTestId('ar-align-panel')).toBeVisible();
+    await page.getByRole('button', { name: 'Back to AR menu' }).click();
+    await expect(page.getByTestId('ar-menu-panel')).toBeVisible();
+
+    // Submenu 2: AR Tools & Debug
+    await page.getByTestId('ar-debug-toggle').click();
+    await expect(page.getByTestId('ar-debug-panel')).toBeVisible();
+    await page.getByRole('button', { name: 'Close AR tools' }).click();
+    await expect(page.getByTestId('ar-debug-panel')).toBeHidden();
 
     await context.close();
   });

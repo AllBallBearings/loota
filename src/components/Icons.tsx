@@ -48,6 +48,9 @@ import {
   Activity,
   ArrowsClockwise,
   GlobeHemisphereWest,
+  List,
+  SpeakerHigh,
+  SpeakerSlash,
 } from 'phosphor-react';
 
 type IconComponent = React.FC<IconProps>;
@@ -114,6 +117,9 @@ export const Icons = {
   Activity: withDefaults(Activity),
   Sync: withDefaults(ArrowsClockwise),
   Satellite: withDefaults(GlobeHemisphereWest),
+  Menu: withDefaults(List),
+  VolumeOn: withDefaults(SpeakerHigh),
+  VolumeOff: withDefaults(SpeakerSlash),
 };
 
 export type { IconProps } from 'phosphor-react';
