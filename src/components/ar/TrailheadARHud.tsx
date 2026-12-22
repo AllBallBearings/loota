@@ -181,85 +181,6 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
         <span className="ar-reticle__corner ar-reticle__corner--br" />
       </div>
 
-      {/* Collapsible Heading-Up Mini Sonar Radar */}
-      {radarOpen && telemetry && (
-        <div className="ar-miniradar" aria-label="Mini Loot Sonar">
-          <div className="ar-miniradar__dish">
-            <svg viewBox="0 0 100 100" style={{ width: '100%', height: '100%' }}>
-              {/* Forward camera FOV cone */}
-              <path
-                d="M50,50 L26,12 A44,44 0 0,1 74,12 Z"
-                fill="rgba(220,247,231,0.12)"
-              />
-              {/* Concentric rings */}
-              <circle cx="50" cy="50" r="24" fill="none" stroke="rgba(220,247,231,0.22)" strokeDasharray="3 3" />
-              <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(220,247,231,0.24)" />
-              <line x1="50" y1="4" x2="50" y2="96" stroke="rgba(220,247,231,0.16)" />
-              <line x1="4" y1="50" x2="96" y2="50" stroke="rgba(220,247,231,0.16)" />
-
-              {/* Rotating True North marker */}
-              <circle
-                cx={northX}
-                cy={northY}
-                r="6.5"
-                fill="rgba(22,38,29,0.82)"
-                stroke="rgba(255,253,248,0.75)"
-                strokeWidth="1.2"
-              />
-              <text
-                x={northX}
-                y={northY + 2.8}
-                textAnchor="middle"
-                fontSize="8"
-                fontWeight="900"
-                fill={DESIGN_TOKENS.colors.blazeBright}
-                fontFamily="var(--font-jetbrains-mono, monospace)"
-              >
-                N
-              </text>
-
-              {/* Heading-up pin dots relative to live camera look direction */}
-              {activeAnchors.map((a) => {
-                const dx = a.worldPos.x - telemetry.cameraPosition.x;
-                const dz = a.worldPos.z - telemetry.cameraPosition.z;
-                const rightMeters = dx * cosCam + dz * sinCam;
-                const fwdMeters = dx * sinCam - dz * cosCam;
-                const horizDist = Math.hypot(rightMeters, fwdMeters);
-                const clampScale = horizDist > radarMaxRange ? radarMaxRange / horizDist : 1;
-                const cx = 50 + ((rightMeters * clampScale) / radarMaxRange) * 40;
-                const cy = 50 - ((fwdMeters * clampScale) / radarMaxRange) * 40;
-                const fill =
-                  a.objectType === 'giftCard'
-                    ? DESIGN_TOKENS.colors.epicBright
-                    : DESIGN_TOKENS.colors.gold;
-                return (
-                  <circle
-                    key={a.pinId}
-                    data-pin-id={a.pinId}
-                    cx={cx}
-                    cy={cy}
-                    r={a.pinId === telemetry.focusedPinId ? 5.5 : 4.2}
-                    fill={fill}
-                    stroke={DESIGN_TOKENS.colors.ink}
-                    strokeWidth="1.5"
-                  />
-                );
-              })}
-
-              {/* Center player beacon */}
-              <circle
-                cx="50"
-                cy="50"
-                r="4.8"
-                fill={DESIGN_TOKENS.colors.blaze}
-                stroke={DESIGN_TOKENS.colors.surface}
-                strokeWidth="2"
-              />
-            </svg>
-          </div>
-        </div>
-      )}
-
       {/* Pocket Saver low-power OLED veil when phone is lowered toward ground */}
       {telemetry?.pocketSleeping && !cameraFrozen && (
         <div className="ar-pocket-veil" role="status" data-testid="ar-pocket-saver-veil">
@@ -313,20 +234,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
             }`}
             data-testid="ar-progress-card"
           >
-            <div
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: DESIGN_TOKENS.colors.goldSoft,
-                border: `2px solid ${DESIGN_TOKENS.colors.ink}`,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: DESIGN_TOKENS.colors.goldText,
-              }}
-            >
-              <Icons.Coin size={20} weight="fill" />
+            <div className="ar-progress-icon">
+              <Icons.Coin size={18} weight="fill" />
             </div>
 
             <div className="ar-progress-stat">
@@ -481,6 +390,85 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                     : 'Walk Saver'}
                 </span>
               </button>
+            )}
+
+            {/* Collapsible Heading-Up Mini Sonar Radar */}
+            {radarOpen && telemetry && (
+              <div className="ar-miniradar" aria-label="Mini Loot Sonar" data-testid="ar-miniradar">
+                <div className="ar-miniradar__dish">
+                  <svg viewBox="0 0 100 100" style={{ width: '100%', height: '100%' }}>
+                    {/* Forward camera FOV cone */}
+                    <path
+                      d="M50,50 L26,12 A44,44 0 0,1 74,12 Z"
+                      fill="rgba(220,247,231,0.12)"
+                    />
+                    {/* Concentric rings */}
+                    <circle cx="50" cy="50" r="24" fill="none" stroke="rgba(220,247,231,0.22)" strokeDasharray="3 3" />
+                    <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(220,247,231,0.24)" />
+                    <line x1="50" y1="4" x2="50" y2="96" stroke="rgba(220,247,231,0.16)" />
+                    <line x1="4" y1="50" x2="96" y2="50" stroke="rgba(220,247,231,0.16)" />
+
+                    {/* Rotating True North marker */}
+                    <circle
+                      cx={northX}
+                      cy={northY}
+                      r="6.5"
+                      fill="rgba(22,38,29,0.82)"
+                      stroke="rgba(255,253,248,0.75)"
+                      strokeWidth="1.2"
+                    />
+                    <text
+                      x={northX}
+                      y={northY + 2.8}
+                      textAnchor="middle"
+                      fontSize="8"
+                      fontWeight="900"
+                      fill={DESIGN_TOKENS.colors.blazeBright}
+                      fontFamily="var(--font-jetbrains-mono, monospace)"
+                    >
+                      N
+                    </text>
+
+                    {/* Heading-up pin dots relative to live camera look direction */}
+                    {activeAnchors.map((a) => {
+                      const dx = a.worldPos.x - telemetry.cameraPosition.x;
+                      const dz = a.worldPos.z - telemetry.cameraPosition.z;
+                      const rightMeters = dx * cosCam + dz * sinCam;
+                      const fwdMeters = dx * sinCam - dz * cosCam;
+                      const horizDist = Math.hypot(rightMeters, fwdMeters);
+                      const clampScale = horizDist > radarMaxRange ? radarMaxRange / horizDist : 1;
+                      const cx = 50 + ((rightMeters * clampScale) / radarMaxRange) * 40;
+                      const cy = 50 - ((fwdMeters * clampScale) / radarMaxRange) * 40;
+                      const fill =
+                        a.objectType === 'giftCard'
+                          ? DESIGN_TOKENS.colors.epicBright
+                          : DESIGN_TOKENS.colors.gold;
+                      return (
+                        <circle
+                          key={a.pinId}
+                          data-pin-id={a.pinId}
+                          cx={cx}
+                          cy={cy}
+                          r={a.pinId === telemetry.focusedPinId ? 5.5 : 4.2}
+                          fill={fill}
+                          stroke={DESIGN_TOKENS.colors.ink}
+                          strokeWidth="1.5"
+                        />
+                      );
+                    })}
+
+                    {/* Center player beacon */}
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="4.8"
+                      fill={DESIGN_TOKENS.colors.blaze}
+                      stroke={DESIGN_TOKENS.colors.surface}
+                      strokeWidth="2"
+                    />
+                  </svg>
+                </div>
+              </div>
             )}
           </div>
         </div>
