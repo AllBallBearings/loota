@@ -52,7 +52,7 @@ export class WebXRProvider implements ARTrackingProvider {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight, false);
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType('local-floor');

@@ -28,6 +28,7 @@ interface TrailheadARHudProps {
   activeMode: ARTrackingMode;
   coinStyle: CoinStyle;
   showHorizon: boolean;
+  powerSaver?: boolean;
   isSummoning: boolean;
   muted: boolean;
   cameraFrozen?: boolean;
@@ -37,6 +38,8 @@ interface TrailheadARHudProps {
   onModeChange: (mode: ARTrackingMode) => void;
   onCoinStyleChange: (style: CoinStyle) => void;
   onToggleHorizon: () => void;
+  onTogglePowerSaver?: () => void;
+  onEnterWalkMode?: () => void;
   onToggleMute: () => void;
   onRecenter: () => void | Promise<void>;
   onReloadCamera?: () => void;
@@ -72,6 +75,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
   activeMode,
   coinStyle,
   showHorizon,
+  powerSaver = false,
   isSummoning,
   muted,
   cameraFrozen = false,
@@ -81,6 +85,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
   onModeChange,
   onCoinStyleChange,
   onToggleHorizon,
+  onTogglePowerSaver,
+  onEnterWalkMode,
   onToggleMute,
   onRecenter,
   onReloadCamera,
@@ -254,11 +260,48 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
         </div>
       )}
 
+      {/* Pocket Saver low-power OLED veil when phone is lowered toward ground */}
+      {telemetry?.pocketSleeping && !cameraFrozen && (
+        <div className="ar-pocket-veil" role="status" data-testid="ar-pocket-saver-veil">
+          <div className="ar-pocket-veil__badge">
+            <Icons.Lightning size={22} weight="fill" color={DESIGN_TOKENS.colors.meadowBright} />
+            <strong>Pocket Saver Active</strong>
+            <span>Raise your phone or tap anywhere to resume AR</span>
+          </div>
+        </div>
+      )}
+
       {/* Main HUD Overlay */}
       <div id="loota-ar-hud-overlay" className="ar-hud">
-        {telemetry && telemetry.status !== 'tracking' && (
-          <div className="ar-tracking-hint" role="status" data-testid="ar-tracking-hint">
-            {telemetry.statusDetail}
+        {telemetry && telemetry.status !== 'tracking' && !telemetry.pocketSleeping && (
+          <div className="ar-tracking-hint ar-hud__interactive" role="status" data-testid="ar-tracking-hint">
+            <div>{telemetry.statusDetail}</div>
+            {activeMode === '8thwall' && (telemetry.lowLightLimitedSec ?? 0) >= 4 && (
+              <div className="ar-tracking-hint__actions">
+                <button
+                  type="button"
+                  className="ar-pill-btn ar-pill-btn--warn"
+                  style={{ fontSize: 12, padding: '6px 10px' }}
+                  onClick={() => onModeChange('sensor-fusion')}
+                  data-testid="ar-lowlight-gyro-btn"
+                >
+                  <Icons.Lightbulb size={14} weight="fill" />
+                  <span>Switch to Gyro (Low Light)</span>
+                </button>
+                {huntType === 'geolocation' && onEnterWalkMode && (
+                  <button
+                    type="button"
+                    className="ar-pill-btn ar-pill-btn--live"
+                    style={{ fontSize: 12, padding: '6px 10px' }}
+                    onClick={onEnterWalkMode}
+                    data-testid="ar-lowlight-walk-btn"
+                  >
+                    <Icons.Adventure size={14} weight="bold" />
+                    <span>Walk Saver (Camera Off)</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
         {/* TOP ROW */}
@@ -397,11 +440,48 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               >
                 {telemetry?.gpsStatus === 'denied'
                   ? 'GPS Blocked · Tap to Enable'
-                  : realigning
-                    ? 'Acquiring GPS…'
-                    : 'Acquiring GPS · Tap to Retry'}
+                  : telemetry?.gpsStatus === 'coarse' && telemetry.coarseGpsAccuracyMeters
+                    ? `Coarse GPS ±${telemetry.coarseGpsAccuracyMeters}m · Retry`
+                    : realigning
+                      ? 'Acquiring GPS…'
+                      : 'Acquiring GPS · Tap to Retry'}
               </button>
             ) : null}
+
+            {huntType === 'geolocation' && activeMode !== 'simulator' && onEnterWalkMode && (
+              <button
+                type="button"
+                onClick={onEnterWalkMode}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 10.5,
+                  fontFamily: 'var(--font-jetbrains-mono, monospace)',
+                  fontWeight: 800,
+                  background:
+                    telemetry?.nearestDistanceMeters != null &&
+                    telemetry.nearestDistanceMeters > AR_GAMEPLAY_CONFIG.tracking.farBeaconMinDistanceMeters
+                      ? DESIGN_TOKENS.colors.meadowSoft
+                      : 'rgba(255, 253, 248, 0.9)',
+                  color: DESIGN_TOKENS.colors.ink,
+                  border: `1.5px solid ${DESIGN_TOKENS.colors.ink}`,
+                  borderRadius: 999,
+                  padding: '2px 9px',
+                  cursor: 'pointer',
+                }}
+                title="Turn off camera and use low-power compass while walking to distant loot"
+                data-testid="ar-walk-mode-btn"
+              >
+                <Icons.Lightning size={12} weight="fill" color={DESIGN_TOKENS.colors.meadowDark} />
+                <span>
+                  {telemetry?.nearestDistanceMeters != null &&
+                  telemetry.nearestDistanceMeters > AR_GAMEPLAY_CONFIG.tracking.farBeaconMinDistanceMeters
+                    ? 'Walk Saver (Save Battery)'
+                    : 'Walk Saver'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -485,6 +565,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                 activeMode !== 'simulator' &&
                 !telemetry?.gpsFix &&
                 (telemetry?.gpsStatus === 'denied' ||
+                  telemetry?.gpsStatus === 'coarse' ||
                   telemetry?.gpsStatus === 'timeout' ||
                   telemetry?.gpsStatus === 'unavailable') ? (
                   <button
@@ -493,7 +574,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                     style={{
                       cursor: 'pointer',
                       background:
-                        telemetry.gpsStatus === 'denied'
+                        telemetry.gpsStatus === 'denied' || telemetry.gpsStatus === 'coarse'
                           ? DESIGN_TOKENS.colors.goldSoft
                           : DESIGN_TOKENS.colors.surface,
                     }}
@@ -507,7 +588,9 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                         ? 'Requesting Location…'
                         : telemetry.gpsStatus === 'denied'
                           ? 'Tap to Enable Location'
-                          : 'Weak Indoor GPS · Tap to Retry'}
+                          : telemetry.gpsStatus === 'coarse' && telemetry.coarseGpsAccuracyMeters
+                            ? `Coarse GPS (±${telemetry.coarseGpsAccuracyMeters}m) · Retry`
+                            : 'Weak Indoor GPS · Tap to Retry'}
                     </span>
                   </button>
                 ) : telemetry?.horizonFocus ? (
@@ -930,6 +1013,36 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               Re-Sync Map
             </button>
           </div>
+
+          {onTogglePowerSaver && (
+            <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className={`ar-pill-btn ${powerSaver ? 'ar-pill-btn--live' : ''}`}
+                style={{ flex: 1, fontSize: 11 }}
+                onClick={onTogglePowerSaver}
+                data-testid="ar-power-saver-toggle"
+              >
+                <Icons.Lightning size={13} weight="fill" />
+                <span>Battery Saver: {powerSaver ? 'ON (1x·30fps)' : 'AUTO'}</span>
+              </button>
+              {huntType === 'geolocation' && activeMode !== 'simulator' && onEnterWalkMode && (
+                <button
+                  type="button"
+                  className="ar-pill-btn"
+                  style={{ flex: 1, fontSize: 11 }}
+                  onClick={() => {
+                    setDebugOpen(false);
+                    onEnterWalkMode();
+                  }}
+                  data-testid="ar-tools-walk-mode-btn"
+                >
+                  <Icons.Adventure size={13} weight="bold" />
+                  <span>Walk Saver</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {activeMode !== 'simulator' && onReloadCamera && (
             <div style={{ marginTop: 8 }}>

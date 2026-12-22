@@ -423,12 +423,12 @@ test.describe('Loota Mobile Web AR', () => {
     expect(glTexIdx).toBeGreaterThan(preClearIdx);
     expect(initial.xr8.preClearCount).toBeGreaterThan(0);
 
-    // 3. Canvas buffer and GlTextureRenderer viewport must match full 2x DPR viewport (786x1400)
-    expect(initial.xr8.runCanvasWidth).toBe(786);
-    expect(initial.xr8.runCanvasHeight).toBe(1400);
-    expect(initial.canvasWidth).toBe(786);
-    expect(initial.canvasHeight).toBe(1400);
-    expect(initial.xr8.glTextureViewport).toEqual({ width: 786, height: 1400 });
+    // 3. Canvas buffer and GlTextureRenderer viewport must match battery-friendly 1.5x DPR (590x1050)
+    expect(initial.xr8.runCanvasWidth).toBe(590);
+    expect(initial.xr8.runCanvasHeight).toBe(1050);
+    expect(initial.canvasWidth).toBe(590);
+    expect(initial.canvasHeight).toBe(1050);
+    expect(initial.xr8.glTextureViewport).toEqual({ width: 590, height: 1050 });
     expect(Math.round(initial.canvasRect.width)).toBe(393);
     expect(Math.round(initial.canvasRect.height)).toBe(700);
 
@@ -458,12 +458,27 @@ test.describe('Loota Mobile Web AR', () => {
         { timeout: 5000 }
       )
       .toEqual({
-        glTextureViewport: { width: 786, height: 1520 },
+        glTextureViewport: { width: 590, height: 1140 },
         mutatedCanvasInsideSizeChange: false,
-        canvasWidth: 786,
-        canvasHeight: 1520,
+        canvasWidth: 590,
+        canvasHeight: 1140,
         canvasRectHeight: 760,
       });
+
+    // 6. Toggling Battery Saver in AR Tools drops canvas resolution dynamically to 1.0x DPR (393x760)
+    await page.getByTestId('ar-debug-toggle').click();
+    await page.getByTestId('ar-power-saver-toggle').click();
+
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const canvas = document.querySelector<HTMLCanvasElement>('canvas.ar-canvas')!;
+            return { w: canvas.width, h: canvas.height };
+          }),
+        { timeout: 4000 }
+      )
+      .toEqual({ w: 393, h: 760 });
 
     await context.close();
   });
@@ -2514,5 +2529,362 @@ test.describe('Loota Mobile Web AR', () => {
 
     await context.close();
   });
+
+  test('/hunt/[huntId]/play surfaces coarse GPS diagnostics, low-light Gyro fallback, camera-off Walk Saver mode, and Pocket Saver auto-sleep', async ({
+    browser,
+  }) => {
+    const mockHuntId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const mockUserId = 'ffffffff-2222-4333-8444-111111111111';
+    const baseLat = 37.7749;
+    const baseLng = -122.4194;
+    const metersPerDegLat = 110992;
+
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 700 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+
+    await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 200, json: [] });
+        return;
+      }
+      await route.fulfill({ status: 201, json: { message: 'Registered', userId: mockUserId } });
+    });
+
+    await page.route(new RegExp(`/api/client/hunts/${mockHuntId}(\\?|$)`), async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: {
+          id: mockHuntId,
+          name: 'Night Walk Battery Saver Hunt',
+          type: 'geolocation',
+          isCompleted: false,
+          winnerId: null,
+          creator: { id: 'host-ps', name: 'Trailhead Host' },
+          participants: [],
+          pins: [
+            {
+              id: 'ps-pin-1',
+              order: 0,
+              lat: baseLat + 480 / metersPerDegLat, // 480m (~0.30 mi) North
+              lng: baseLng,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+          ],
+        },
+      });
+    });
+
+    await page.route(
+      new RegExp(`/api/client/hunts/${mockHuntId}/participants`),
+      async (route) => {
+        await route.fulfill({
+          status: 201,
+          json: { message: 'Joined', participationId: 'part-ps-1' },
+        });
+      }
+    );
+
+    await page.addInitScript(
+      ({ initLat, initLng, mPerLat }) => {
+        const watchCallbacks = new Set<PositionCallback>();
+        let gpsSeq = 0;
+
+        Object.defineProperty(navigator, 'geolocation', {
+          configurable: true,
+          value: {
+            watchPosition: (success: PositionCallback) => {
+              watchCallbacks.add(success);
+              return watchCallbacks.size;
+            },
+            clearWatch: () => {},
+            getCurrentPosition: () => {},
+          },
+        });
+
+        let trackingStatus = 'NORMAL';
+        let camPitchRad = 0;
+        let xr8StopCount = 0;
+        let xr8RunCount = 0;
+        let threeScene: {
+          scene: unknown;
+          camera: {
+            position: { set: (x: number, y: number, z: number) => void };
+            rotation: { order: string; set: (x: number, y: number, z: number) => void };
+            updateMatrixWorld: (force?: boolean) => void;
+          };
+          renderer: {
+            toneMapping: number;
+            toneMappingExposure: number;
+            setSize: (w: number, h: number) => void;
+            setRenderTarget: (rt: unknown) => void;
+          };
+        } | null = null;
+
+        (window as unknown as Record<string, unknown>).__powerDriver = {
+          emitGps: (northOffsetMeters: number, accuracy: number) => {
+            gpsSeq += 1;
+            const pos = {
+              coords: {
+                latitude: initLat + northOffsetMeters / mPerLat,
+                longitude: initLng,
+                accuracy,
+                altitude: null,
+                altitudeAccuracy: null,
+                heading: null,
+                speed: null,
+                toJSON: () => ({}),
+              },
+              timestamp: Date.now() + gpsSeq * 50,
+              toJSON: () => ({}),
+            } as GeolocationPosition;
+            watchCallbacks.forEach((cb) => cb(pos));
+          },
+          emitNorthCompass: () => {
+            const ev = new Event('deviceorientationabsolute') as Event & {
+              alpha: number;
+              beta: number;
+              gamma: number;
+              absolute: boolean;
+            };
+            ev.alpha = 0;
+            ev.beta = 88;
+            ev.gamma = 0;
+            ev.absolute = true;
+            window.dispatchEvent(ev);
+          },
+          setTrackingStatus: (next: string) => {
+            trackingStatus = next;
+          },
+          setCameraPitchRad: (pitchRad: number) => {
+            camPitchRad = pitchRad;
+          },
+          getStats: () => ({ xr8RunCount, xr8StopCount }),
+        };
+
+        type PipelineMod = {
+          name: string;
+          onAttach?: (args: { GLctx: WebGL2RenderingContext | null }) => void;
+          onStart?: (args: {
+            canvas: HTMLCanvasElement;
+            canvasWidth: number;
+            canvasHeight: number;
+          }) => void;
+          onUpdate?: (frame: {
+            processCpuResult: { reality: { trackingStatus: string } };
+          }) => void;
+          onRender?: () => void;
+          onDetach?: () => void;
+        };
+        let modules: PipelineMod[] = [];
+        let rafId = 0;
+
+        (window as unknown as Record<string, unknown>).XR8 = {
+          loadChunk: async () => {},
+          XrConfig: { device: () => ({ ANY: 'any', MOBILE: 'mobile' }) },
+          XrController: {
+            configure: () => {},
+            updateCameraProjectionMatrix: () => {},
+            recenter: () => {},
+            pipelineModule: () => ({ name: 'reality' }),
+          },
+          GlTextureRenderer: {
+            pipelineModule: () => ({ name: 'gltexturerenderer', onRender: () => {} }),
+          },
+          Threejs: {
+            xrScene: () => threeScene,
+            pipelineModule: () => ({
+              name: 'threejsrenderer',
+              onStart: ({
+                canvas,
+                canvasWidth,
+                canvasHeight,
+              }: {
+                canvas: HTMLCanvasElement;
+                canvasWidth: number;
+                canvasHeight: number;
+              }) => {
+                const THREE = (
+                  window as unknown as Record<
+                    string,
+                    Record<string, new (...args: unknown[]) => unknown>
+                  >
+                ).THREE;
+                const scene = new THREE.Scene();
+                const camera = new THREE.PerspectiveCamera(
+                  60,
+                  canvasWidth / canvasHeight,
+                  0.05,
+                  400
+                ) as NonNullable<typeof threeScene>['camera'];
+                camera.rotation.order = 'YXZ';
+                const renderer = {
+                  toneMapping: 0,
+                  toneMappingExposure: 1,
+                  setSize: (w: number, h: number) => {
+                    canvas.width = w;
+                    canvas.height = h;
+                  },
+                  setRenderTarget: () => {},
+                };
+                renderer.setSize(canvasWidth, canvasHeight);
+                threeScene = { scene, camera, renderer };
+              },
+            }),
+          },
+          clearCameraPipelineModules: () => {
+            modules = [];
+          },
+          addCameraPipelineModules: (next: PipelineMod[]) => {
+            modules.push(...next);
+          },
+          run: ({ canvas }: { canvas: HTMLCanvasElement }) => {
+            xr8RunCount += 1;
+            const fakeGl = {
+              SCISSOR_TEST: 0x0c11,
+              FRAMEBUFFER: 0x8d40,
+              COLOR_BUFFER_BIT: 0x4000,
+              isEnabled: () => false,
+              disable: () => {},
+              enable: () => {},
+              bindFramebuffer: () => {},
+              colorMask: () => {},
+              clearColor: () => {},
+              clear: () => {},
+            } as unknown as WebGL2RenderingContext;
+            modules.forEach((m) =>
+              m.onStart?.({ canvas, canvasWidth: canvas.width, canvasHeight: canvas.height })
+            );
+            modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
+            const loop = () => {
+              if (threeScene) {
+                threeScene.camera.position.set(0, 1.6, 0);
+                threeScene.camera.rotation.set(camPitchRad, 0, 0);
+                threeScene.camera.updateMatrixWorld(true);
+              }
+              modules.forEach((m) =>
+                m.onUpdate?.({ processCpuResult: { reality: { trackingStatus } } })
+              );
+              modules.forEach((m) => m.onRender?.());
+              rafId = window.requestAnimationFrame(loop);
+            };
+            rafId = window.requestAnimationFrame(loop);
+          },
+          stop: () => {
+            xr8StopCount += 1;
+            window.cancelAnimationFrame(rafId);
+            modules.forEach((m) => m.onDetach?.());
+            threeScene = null;
+          },
+        };
+      },
+      { initLat: baseLat, initLng: baseLng, mPerLat: metersPerDegLat }
+    );
+
+    await page.goto(`/hunt/${mockHuntId}/play`);
+    await page.getByTestId('ar-join-name').fill('NightScout');
+    await page.getByTestId('ar-join-phone').fill('5554443333');
+    await page.getByTestId('ar-join-live-btn').click();
+    await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+
+    // 1. Coarse GPS (±2100m, like iOS Chrome with Precise Location OFF) must surface actionable diagnostic!
+    await page.evaluate(() => {
+      const d = (
+        window as unknown as Record<string, { emitGps: (n: number, acc: number) => void; emitNorthCompass: () => void }>
+      ).__powerDriver;
+      d.emitNorthCompass();
+      d.emitGps(0, 2100);
+    });
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Coarse GPS ±2100m', {
+      timeout: 5000,
+    });
+    await expect(page.getByTestId('ar-tracking-hint')).toContainText(/Enable Precise Location/i);
+
+    // 2. Precise GPS arrives (5m) -> AR aligns cleanly & offers Walk Saver for 0.30 mi distant loot!
+    await page.evaluate(() => {
+      const d = (window as unknown as Record<string, { emitGps: (n: number, acc: number) => void }>)
+        .__powerDriver;
+      d.emitGps(0, 5);
+    });
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS ±5m', {
+      timeout: 5000,
+    });
+    await expect(page.getByTestId('ar-walk-mode-btn')).toContainText('Walk Saver');
+
+    // 3. Pocket Saver: pitch camera steeply down at ground (-75° -> camForward.y ~ -0.96) for > 3s
+    await page.evaluate(() => {
+      const d = (window as unknown as Record<string, { setCameraPitchRad: (r: number) => void }>)
+        .__powerDriver;
+      d.setCameraPitchRad((-75 * Math.PI) / 180);
+    });
+    await expect(page.getByTestId('ar-pocket-saver-veil')).toBeVisible({ timeout: 6000 });
+
+    // Raise phone back upright -> Pocket Saver wakes instantly!
+    await page.evaluate(() => {
+      const d = (window as unknown as Record<string, { setCameraPitchRad: (r: number) => void }>)
+        .__powerDriver;
+      d.setCameraPitchRad(0);
+    });
+    await expect(page.getByTestId('ar-pocket-saver-veil')).toBeHidden({ timeout: 4000 });
+
+    // 4. Low-Light SLAM limited tracking for >= 4s surfaces one-tap Gyro & Walk Saver buttons!
+    await page.evaluate(() => {
+      const d = (window as unknown as Record<string, { setTrackingStatus: (s: string) => void }>)
+        .__powerDriver;
+      d.setTrackingStatus('LIMITED');
+    });
+    await expect(page.getByTestId('ar-lowlight-gyro-btn')).toBeVisible({ timeout: 7000 });
+    await expect(page.getByTestId('ar-lowlight-walk-btn')).toBeVisible();
+
+    // 5. Tap "Walk Saver (Camera Off)" -> XR8.stop() shuts down camera/SLAM completely,
+    //    CompassWalkView shows 0.30 mi, then walking within 80 ft triggers arrival banner & Wake AR Camera!
+    await page.getByTestId('ar-lowlight-walk-btn').click();
+    await expect(page.getByTestId('ar-compass-walk-view')).toBeVisible();
+    await expect(page.getByTestId('ar-walk-distance')).toContainText('0.30 mi');
+
+    const statsAfterWalkEnter = await page.evaluate(() => {
+      const d = (
+        window as unknown as Record<string, { getStats: () => { xr8RunCount: number; xr8StopCount: number } }>
+      ).__powerDriver;
+      return d.getStats();
+    });
+    expect(statsAfterWalkEnter.xr8StopCount).toBeGreaterThanOrEqual(1);
+
+    // Walk within ~20m (66 ft) of the pin (460m North out of 480m) -> arrival banner prompts Wake AR!
+    await page.evaluate(() => {
+      const d = (
+        window as unknown as Record<string, { emitGps: (n: number, acc: number) => void; setTrackingStatus: (s: string) => void }>
+      ).__powerDriver;
+      d.setTrackingStatus('NORMAL');
+      // Two consistent fixes to cleanly pass the two-sample GPS jump filter
+      d.emitGps(460, 4);
+      d.emitGps(460.5, 4);
+    });
+    await expect(page.getByTestId('ar-walk-arrival-banner')).toBeVisible({ timeout: 4000 });
+
+    // Wake AR Camera restarts 8th Wall cleanly with zero page refresh!
+    await page.getByTestId('ar-wake-camera-btn').click();
+    await expect(page.getByTestId('ar-viewport')).toBeVisible({ timeout: 5000 });
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const d = (
+              window as unknown as Record<string, { getStats: () => { xr8RunCount: number } }>
+            ).__powerDriver;
+            return d.getStats().xr8RunCount;
+          }),
+        { timeout: 5000 }
+      )
+      .toBeGreaterThanOrEqual(2);
+
+    await context.close();
+  });
 });
+
 
