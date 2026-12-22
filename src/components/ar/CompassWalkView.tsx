@@ -145,20 +145,8 @@ export const CompassWalkView: React.FC<CompassWalkViewProps> = ({
       {/* Top Bar */}
       <div className="ar-walk-top">
         <div className="ar-card ar-progress-pill" data-testid="ar-progress-card">
-          <div
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: 10,
-              background: DESIGN_TOKENS.colors.goldSoft,
-              border: `2px solid ${DESIGN_TOKENS.colors.ink}`,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: DESIGN_TOKENS.colors.goldText,
-            }}
-          >
-            <Icons.Coin size={20} weight="fill" />
+          <div className="ar-progress-icon">
+            <Icons.Coin size={18} weight="fill" />
           </div>
           <div className="ar-progress-stat">
             <span className="ar-progress-stat__label">Looted</span>

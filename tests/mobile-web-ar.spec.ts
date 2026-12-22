@@ -2885,6 +2885,288 @@ test.describe('Loota Mobile Web AR', () => {
 
     await context.close();
   });
+
+  test('iOS Safari viewport-fit, non-clipped Join/HUD top row, non-overlapping miniradar, and Chrome-on-iOS (CriOS) guidance & coarse retry guard', async ({
+    browser,
+  }) => {
+    const mockHuntId = 'eeeeeeee-1111-4111-8111-eeeeeeeeeeee';
+    const mockUserId = 'ffffffff-1111-4111-8111-ffffffffffff';
+    const baseLat = 35.6721;
+    const baseLng = -78.7517;
+
+    // Start with a short narrow iPhone viewport (375x540) and Chrome-on-iOS UA to test both
+    // tall Join sheet non-clipping AND CriOS-specific guidance & coarse GPS retry handling.
+    const context = await browser.newContext({
+      viewport: { width: 375, height: 540 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/136.0.0.0 Mobile/15E148 Safari/604.1',
+    });
+    const page = await context.newPage();
+
+    await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 200, json: [] });
+        return;
+      }
+      await route.fulfill({ status: 201, json: { message: 'Registered', userId: mockUserId } });
+    });
+
+    await page.route(new RegExp(`/api/client/hunts/${mockHuntId}(\\?|$)`), async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: {
+          id: mockHuntId,
+          name: 'Safari Layout & CriOS Check',
+          type: 'geolocation',
+          isCompleted: false,
+          winnerId: null,
+          creator: { id: 'host-safari', name: 'Host' },
+          participants: [],
+          pins: [
+            {
+              id: 'safari-pin-1',
+              order: 0,
+              lat: baseLat + 450 / 111320,
+              lng: baseLng,
+              objectType: 'coin',
+              collectedByUserId: null,
+            },
+          ],
+        },
+      });
+    });
+
+    await page.route(
+      new RegExp(`/api/client/hunts/${mockHuntId}/participants`),
+      async (route) => {
+        await route.fulfill({ status: 201, json: { message: 'Joined', participantId: 'p-sf' } });
+      }
+    );
+
+    await page.addInitScript(
+      ({ initLat, initLng }) => {
+        const makeCoords = (accuracy: number) => ({
+          latitude: initLat,
+          longitude: initLng,
+          accuracy,
+          altitude: null,
+          altitudeAccuracy: null,
+          heading: null,
+          speed: null,
+          toJSON() {
+            return this;
+          },
+        });
+
+        let watchCb: PositionCallback | null = null;
+        let currentAccuracy = 3200;
+
+        Object.defineProperty(navigator, 'geolocation', {
+          configurable: true,
+          value: {
+            watchPosition: (success: PositionCallback) => {
+              watchCb = success;
+              window.setTimeout(() => {
+                success({
+                  coords: makeCoords(currentAccuracy),
+                  timestamp: Date.now(),
+                  toJSON() {
+                    return this;
+                  },
+                } as GeolocationPosition);
+              }, 30);
+              return 41;
+            },
+            clearWatch: () => {},
+            getCurrentPosition: (success: PositionCallback) => {
+              success({
+                coords: makeCoords(currentAccuracy),
+                timestamp: Date.now(),
+                toJSON() {
+                  return this;
+                },
+              } as GeolocationPosition);
+            },
+          },
+        });
+
+        (window as unknown as Record<string, unknown>).__layoutTestGps = {
+          emitPrecise: () => {
+            currentAccuracy = 6;
+            watchCb?.({
+              coords: makeCoords(6),
+              timestamp: Date.now(),
+              toJSON() {
+                return this;
+              },
+            } as GeolocationPosition);
+          },
+        };
+
+        // Stub XR8
+        type XR8Mod = {
+          onStart?: (args: { canvas: HTMLCanvasElement; canvasWidth: number; canvasHeight: number }) => void;
+          onAttach?: (args: { GLctx: WebGL2RenderingContext }) => void;
+          onUpdate?: (args: { processCpuResult: { reality: { trackingStatus: string } } }) => void;
+          onRender?: () => void;
+          onDetach?: () => void;
+        };
+        let modules: XR8Mod[] = [];
+        let rafId = 0;
+        let threeScene: { scene: unknown; camera: unknown; renderer: unknown } | null = null;
+
+        (window as unknown as Record<string, unknown>).XR8 = {
+          loadChunk: async () => {},
+          addCameraPipelineModules: (mods: XR8Mod[]) => {
+            modules.push(...mods);
+          },
+          clearCameraPipelineModules: () => {
+            modules = [];
+          },
+          XrController: {
+            configure: () => {},
+            pipelineModule: () => ({ name: 'xrcontroller' }),
+            recenter: () => {},
+          },
+          GlTextureRenderer: { pipelineModule: () => ({ name: 'gltexturerenderer' }) },
+          Threejs: {
+            pipelineModule: () => ({ name: 'threejs' }),
+            xrScene: () => threeScene,
+          },
+          run: ({ canvas }: { canvas: HTMLCanvasElement }) => {
+            const THREE = (window as unknown as { THREE: typeof import('three') }).THREE;
+            const scene = new THREE.Scene();
+            const camera = new THREE.PerspectiveCamera(60, 375 / 667, 0.05, 500);
+            const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false });
+            renderer.setSize(canvas.width, canvas.height, false);
+            threeScene = { scene, camera, renderer };
+            const fakeGl = {
+              SCISSOR_TEST: 0x0c11,
+              FRAMEBUFFER: 0x8d40,
+              COLOR_BUFFER_BIT: 0x4000,
+              isEnabled: () => false,
+              disable: () => {},
+              enable: () => {},
+              bindFramebuffer: () => {},
+              colorMask: () => {},
+              clearColor: () => {},
+              clear: () => {},
+            } as unknown as WebGL2RenderingContext;
+            modules.forEach((m) =>
+              m.onStart?.({ canvas, canvasWidth: canvas.width, canvasHeight: canvas.height })
+            );
+            modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
+            const loop = () => {
+              modules.forEach((m) =>
+                m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'NORMAL' } } })
+              );
+              modules.forEach((m) => m.onRender?.());
+              rafId = window.requestAnimationFrame(loop);
+            };
+            rafId = window.requestAnimationFrame(loop);
+          },
+          stop: () => {
+            window.cancelAnimationFrame(rafId);
+            modules.forEach((m) => m.onDetach?.());
+            threeScene = null;
+          },
+        };
+      },
+      { initLat: baseLat, initLng: baseLng }
+    );
+
+    await page.goto(`/hunt/${mockHuntId}/play`);
+    await expect(page.getByTestId('ar-join-screen')).toBeVisible();
+
+    // 1. Viewport meta must include viewport-fit=cover so env(safe-area-inset-*) works on iOS Safari
+    const viewportContent = await page
+      .locator('meta[name="viewport"]')
+      .getAttribute('content');
+    expect(viewportContent).toContain('viewport-fit=cover');
+
+    // 2. Chrome-on-iOS tip renders clearly, Join sheet top is NEVER clipped even on a 540px-tall screen,
+    //    and .ar-input font-size is >= 16px so iOS Safari never auto-zooms on focus!
+    await expect(page.getByTestId('ar-ios-chrome-tip')).toBeVisible();
+    await expect(page.getByTestId('ar-ios-chrome-tip')).toContainText('Precise Location ON');
+
+    const joinMetrics = await page.evaluate(() => {
+      const sheet = document.querySelector('.ar-sheet')!;
+      const input = document.querySelector('.ar-input')!;
+      return {
+        sheetTop: sheet.getBoundingClientRect().top,
+        inputFontSize: parseFloat(getComputedStyle(input).fontSize),
+      };
+    });
+    expect(joinMetrics.sheetTop).toBeGreaterThanOrEqual(16);
+    expect(joinMetrics.inputFontSize).toBeGreaterThanOrEqual(16);
+
+    // Resize to standard iPhone SE/mini portrait (375x667) and enter AR
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.getByTestId('ar-join-name').fill('SafariHunter');
+    await page.getByTestId('ar-join-phone').fill('5558881111');
+    await page.getByTestId('ar-join-live-btn').click();
+    await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+
+    // 3. Coarse ±3200m GPS stays in coarse state EVEN after tapping "Retry" (requestFreshGpsFix guard)
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Coarse GPS ±3200m', {
+      timeout: 5000,
+    });
+    await expect(page.getByTestId('ar-tracking-hint')).toContainText(/Chrome/i);
+    await page.getByTestId('ar-gps-status-chip').click();
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Coarse GPS ±3200m');
+
+    // 4. Emit precise GPS (6m) so GPS chip + Walk Saver + Mini Radar are all visible together
+    await page.evaluate(() => {
+      const d = (window as unknown as Record<string, { emitPrecise: () => void }>).__layoutTestGps;
+      d.emitPrecise();
+    });
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS ±6m', {
+      timeout: 5000,
+    });
+    await expect(page.getByTestId('ar-walk-mode-btn')).toBeVisible();
+    await expect(page.getByTestId('ar-miniradar')).toBeVisible();
+
+    // 5. Verify document viewport lock + zero top/right clipping + zero overlap between Walk Saver & Mini Radar
+    const hudLayout = await page.evaluate(() => {
+      const progress = document.querySelector('[data-testid="ar-progress-card"]')!.getBoundingClientRect();
+      const provider = document.querySelector('[data-testid="ar-provider-badge"]')!.getBoundingClientRect();
+      const exitBtn = document.querySelector('button[aria-label="Exit AR"]')!.getBoundingClientRect();
+      const gpsChip = document.querySelector('[data-testid="ar-gps-status-chip"]')!.getBoundingClientRect();
+      const walkBtn = document.querySelector('[data-testid="ar-walk-mode-btn"]')!.getBoundingClientRect();
+      const radar = document.querySelector('[data-testid="ar-miniradar"]')!.getBoundingClientRect();
+      return {
+        locked:
+          document.documentElement.classList.contains('ar-viewport-locked') &&
+          document.body.classList.contains('ar-viewport-locked'),
+        vw: window.innerWidth,
+        progress,
+        provider,
+        exitBtn,
+        gpsChip,
+        walkBtn,
+        radar,
+      };
+    });
+
+    expect(hudLayout.locked).toBe(true);
+    expect(hudLayout.progress.top).toBeGreaterThanOrEqual(12);
+    expect(hudLayout.progress.left).toBeGreaterThanOrEqual(8);
+    expect(hudLayout.provider.top).toBeGreaterThanOrEqual(12);
+    expect(hudLayout.exitBtn.top).toBeGreaterThanOrEqual(12);
+    expect(hudLayout.exitBtn.right).toBeLessThanOrEqual(hudLayout.vw - 4);
+    expect(hudLayout.progress.right).toBeLessThanOrEqual(hudLayout.provider.left);
+    // Chips and mini radar stack cleanly downward with zero vertical overlap!
+    expect(hudLayout.gpsChip.top).toBeGreaterThanOrEqual(hudLayout.provider.bottom);
+    expect(hudLayout.walkBtn.top).toBeGreaterThanOrEqual(hudLayout.gpsChip.bottom);
+    expect(hudLayout.radar.top).toBeGreaterThanOrEqual(hudLayout.walkBtn.bottom);
+    expect(hudLayout.radar.right).toBeLessThanOrEqual(hudLayout.vw - 4);
+
+    await context.close();
+  });
 });
+
 
 

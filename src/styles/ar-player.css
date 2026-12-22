@@ -1,11 +1,27 @@
 /* Trailhead Arcade Mobile Web AR Player Styles */
 @import './trailhead-ar-tokens.css';
 
-.ar-stage {
+html.ar-viewport-locked,
+body.ar-viewport-locked {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+body.ar-viewport-locked {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100dvh;
+}
+
+.ar-stage {
+  position: fixed;
+  top: var(--ar-vv-top, 0px);
+  left: var(--ar-vv-left, 0px);
+  width: var(--ar-vv-width, 100%);
+  height: var(--ar-vv-height, 100%);
   overflow: hidden;
   isolation: isolate;
   z-index: 0;
@@ -17,11 +33,11 @@
 }
 
 .ar-stage .toast-stack {
-  top: calc(max(14px, env(safe-area-inset-top)) + 74px);
+  top: calc(env(safe-area-inset-top, 0px) + 84px);
   bottom: auto;
-  left: 12px;
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
   right: auto;
-  max-width: min(360px, calc(100vw - 170px));
+  max-width: min(360px, calc(100vw - 168px));
 }
 
 .ar-canvas-wrap {
@@ -154,7 +170,10 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: max(14px, env(safe-area-inset-top)) 12px max(18px, env(safe-area-inset-bottom));
+  padding-top: calc(env(safe-area-inset-top, 0px) + 14px);
+  padding-right: calc(env(safe-area-inset-right, 0px) + 12px);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+  padding-left: calc(env(safe-area-inset-left, 0px) + 12px);
 }
 
 .ar-hud__interactive {
@@ -186,6 +205,19 @@
   padding: 7px 10px;
   flex-shrink: 0;
   transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.ar-progress-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--loota-ar-gold-soft);
+  border: 2px solid var(--loota-ar-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--loota-ar-gold-text);
+  flex-shrink: 0;
 }
 
 .ar-progress-pill--bounce {
@@ -256,13 +288,27 @@
 }
 
 @media (max-width: 410px) {
-  .ar-progress-pill {
+  .ar-hud-top {
     gap: 6px;
-    padding: 6px 8px;
+  }
+
+  .ar-progress-pill {
+    gap: 5px;
+    padding: 5px 7px;
+  }
+
+  .ar-progress-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+
+  .ar-progress-stat__label {
+    font-size: 8.5px;
   }
 
   .ar-progress-stat__val {
-    font-size: 17px;
+    font-size: 16px;
   }
 
   .ar-status-row {
@@ -271,7 +317,7 @@
 
   .ar-pill-btn {
     gap: 4px;
-    padding: 6px 7px;
+    padding: 6px 6.5px;
     font-size: 11px;
   }
 }
@@ -472,20 +518,19 @@
   text-shadow: 0 1.5px 0 rgba(22, 38, 29, 0.45);
 }
 
-/* Collapsible Mini Sonar Radar */
+/* Collapsible Mini Sonar Radar (flows inside .ar-status-stack so it never collides with GPS/Walk chips) */
 .ar-miniradar {
-  position: absolute;
-  right: 12px;
-  top: calc(max(14px, env(safe-area-inset-top)) + 74px);
-  z-index: 22;
+  position: relative;
+  margin-top: 2px;
+  flex-shrink: 0;
   transform: translateZ(0);
-  width: 132px;
-  height: 132px;
-  border-radius: 26px;
+  width: 122px;
+  height: 122px;
+  border-radius: 24px;
   background: var(--loota-ar-surface);
   border: 2.5px solid var(--loota-ar-ink);
   box-shadow: 0 4px 0 var(--loota-ar-ink), 0 12px 24px rgba(22, 38, 29, 0.28);
-  padding: 7px;
+  padding: 6px;
   pointer-events: auto;
 }
 
@@ -507,8 +552,8 @@
 /* Debug Drawer */
 .ar-debug-panel {
   position: absolute;
-  left: 12px;
-  bottom: calc(max(18px, env(safe-area-inset-bottom)) + 100px);
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 100px);
   z-index: 26;
   transform: translateZ(0);
   width: min(320px, calc(100vw - 24px));
@@ -552,10 +597,15 @@
   background-image: radial-gradient(rgba(22, 38, 29, 0.07) 1px, transparent 1px);
   background-size: 20px 20px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: max(18px, env(safe-area-inset-top)) 16px max(18px, env(safe-area-inset-bottom));
+  justify-content: flex-start;
+  padding-top: calc(env(safe-area-inset-top, 0px) + 18px);
+  padding-right: calc(env(safe-area-inset-right, 0px) + 16px);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 24px);
+  padding-left: calc(env(safe-area-inset-left, 0px) + 16px);
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .ar-overlay-screen--translucent {
@@ -565,7 +615,8 @@
 }
 
 .ar-sheet {
-  margin-block: auto;
+  margin: auto 0;
+  flex-shrink: 0;
   width: min(440px, 100%);
   background: var(--loota-ar-surface);
   color: var(--loota-ar-ink);
@@ -586,7 +637,7 @@
   color: var(--loota-ar-ink);
   border: 2px solid var(--loota-ar-ink);
   border-radius: 12px;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   outline: none;
 }
@@ -646,8 +697,8 @@
 /* Simulator on-screen directional pad */
 .ar-sim-controls {
   position: absolute;
-  right: 12px;
-  bottom: calc(max(18px, env(safe-area-inset-bottom)) + 174px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 174px);
   z-index: 24;
   transform: translateZ(0);
   display: grid;
@@ -659,8 +710,8 @@
 
 @media (max-height: 540px) {
   .ar-sim-controls {
-    right: 100px;
-    bottom: max(18px, env(safe-area-inset-bottom));
+    right: calc(env(safe-area-inset-right, 0px) + 100px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
   }
 }
 
@@ -689,8 +740,8 @@
 /* On-screen Map Alignment Popover (zero-refresh GPS re-sync & manual rotation) */
 .ar-align-panel {
   position: absolute;
-  right: 12px;
-  bottom: calc(max(18px, env(safe-area-inset-bottom)) + 56px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 56px);
   z-index: 26;
   transform: translateZ(0);
   width: min(332px, calc(100vw - 24px));
@@ -873,7 +924,10 @@
   justify-content: space-between;
   background: radial-gradient(circle at 50% 42%, #13281c 0%, #07110c 72%);
   color: var(--loota-ar-surface);
-  padding: max(14px, env(safe-area-inset-top)) 14px max(22px, env(safe-area-inset-bottom));
+  padding-top: calc(env(safe-area-inset-top, 0px) + 14px);
+  padding-right: calc(env(safe-area-inset-right, 0px) + 14px);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+  padding-left: calc(env(safe-area-inset-left, 0px) + 14px);
 }
 
 .ar-walk-top {

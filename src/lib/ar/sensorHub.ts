@@ -21,12 +21,22 @@ import type { GpsFix, GpsStatus, HeadingSample } from './types';
 export interface EnvironmentCapabilities {
   isMobile: boolean;
   isIOS: boolean;
+  isIOSChrome: boolean;
   isAndroid: boolean;
   isSecureContext: boolean;
   inAppBrowserName: string | null;
   requiresOrientationPermission: boolean;
   hasWebXRAR: boolean;
   hasCameraAPI: boolean;
+}
+
+export function isIOSChromeBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  return isIOS && /CriOS/i.test(ua);
 }
 
 export interface MotionSample {
@@ -60,6 +70,7 @@ export async function detectEnvironmentCapabilities(): Promise<EnvironmentCapabi
     return {
       isMobile: false,
       isIOS: false,
+      isIOSChrome: false,
       isAndroid: false,
       isSecureContext: false,
       inAppBrowserName: null,
@@ -73,6 +84,7 @@ export async function detectEnvironmentCapabilities(): Promise<EnvironmentCapabi
   const isIOS =
     /iPad|iPhone|iPod/.test(ua) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isIOSChrome = isIOS && /CriOS/i.test(ua);
   const isAndroid = /Android/i.test(ua);
   const isMobile = isIOS || isAndroid || /Mobile/i.test(ua);
 
@@ -100,6 +112,7 @@ export async function detectEnvironmentCapabilities(): Promise<EnvironmentCapabi
   return {
     isMobile,
     isIOS,
+    isIOSChrome,
     isAndroid,
     isSecureContext: window.isSecureContext,
     inAppBrowserName,
@@ -153,8 +166,11 @@ export class SensorHub {
     gpsStarted: boolean;
   }> {
     // 1. Trigger Geolocation inside the live user gesture (re-creates watch if a non-gesture warmup failed)
+    // On Chrome for iOS (CriOS / WKWebView), firing watchPosition and getCurrentPosition simultaneously
+    // on the same tick alongside Motion/Orientation prompts can race native permission modals, so rely
+    // on watchPosition alone on CriOS until a fix arrives.
     const gpsStarted = this.startGpsWatch(!this.latestGpsFix);
-    if (!this.latestGpsFix) {
+    if (!this.latestGpsFix && !isIOSChromeBrowser()) {
       this.triggerImmediateGpsSeed();
     }
 
@@ -215,8 +231,9 @@ export class SensorHub {
     if (err.code === 1) {
       // PERMISSION_DENIED
       this.gpsStatus = 'denied';
-      this.gpsErrorMessage =
-        'Location access is blocked. Tap Enable Location or allow Location for Safari/Chrome in Settings.';
+      this.gpsErrorMessage = isIOSChromeBrowser()
+        ? 'Location is blocked in Chrome. Go to iPhone Settings → Location Services → Chrome → While Using + Precise Location ON (or open in Safari).'
+        : 'Location access is blocked. Tap Enable Location or allow Location for Safari/Chrome in Settings.';
       if (this.gpsWatchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
         navigator.geolocation.clearWatch(this.gpsWatchId);
         this.gpsWatchId = null;
@@ -359,7 +376,9 @@ export class SensorHub {
         this.gpsStatus = 'coarse';
         this.gpsErrorMessage =
           roundedAcc >= 250
-            ? `Approximate location (±${roundedAcc}m). Enable Precise Location for this browser in phone Settings.`
+            ? isIOSChromeBrowser()
+              ? `Approximate Chrome location (±${roundedAcc}m). Enable iPhone Settings → Location Services → Chrome → Precise Location ON (or open in Safari).`
+              : `Approximate location (±${roundedAcc}m). Enable Precise Location for this browser in phone Settings.`
             : `Weak GPS signal (±${roundedAcc}m) — waiting for a sharper lock…`;
       }
       return;
@@ -665,9 +684,25 @@ export class SensorHub {
           speed: pos.coords.speed,
           heading: pos.coords.heading,
         };
+        if (fresh.accuracy > 65) {
+          const roundedAcc = Math.round(fresh.accuracy);
+          this.lastCoarseGpsAccuracyMeters = roundedAcc;
+          if (!this.latestGpsFix) {
+            this.gpsStatus = 'coarse';
+            this.gpsErrorMessage =
+              roundedAcc >= 250
+                ? isIOSChromeBrowser()
+                  ? `Approximate Chrome location (±${roundedAcc}m). Enable iPhone Settings → Location Services → Chrome → Precise Location ON (or open in Safari).`
+                  : `Approximate location (±${roundedAcc}m). Enable Precise Location for this browser in phone Settings.`
+                : `Weak GPS signal (±${roundedAcc}m) — waiting for a sharper lock…`;
+          }
+          resolve(this.latestGpsFix);
+          return;
+        }
         // Bypass teleport rejection during explicit user-triggered map realignment
         this.gpsStatus = 'active';
         this.gpsErrorMessage = null;
+        this.lastCoarseGpsAccuracyMeters = null;
         this.latestGpsFix = fresh;
         this.gpsBuffer = [fresh];
         this.weightedGpsFix = fresh;

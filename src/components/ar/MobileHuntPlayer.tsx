@@ -20,6 +20,7 @@ import { ToastStack, type ToastItem } from '@/components/ToastStack';
 import { ARViewport } from './ARViewport';
 import { CompassWalkView } from './CompassWalkView';
 import { TrailheadARHud } from './TrailheadARHud';
+import { useARViewportLock } from './useARViewportLock';
 import { LootaAudioManager } from '@/lib/ar/audioAndHaptics';
 import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS, type CoinStyle } from '@/lib/ar/experienceConfig';
 import {
@@ -137,6 +138,8 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
     setCameraRestartNonce((n) => n + 1);
     pushToast('Reloading AR camera…', 'info');
   }, [pushToast]);
+
+  useARViewportLock(stage === 'playing');
 
   // Cleanup sensors & audio on unmount
   useEffect(() => {
@@ -577,6 +580,28 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
             >
               Opened inside {envCaps.inAppBrowserName}. For best 6DoF AR camera tracking, tap the
               menu button and choose <strong>Open in Safari / Chrome</strong>.
+            </div>
+          )}
+
+          {/* Chrome on iPhone tip (WKWebView separate Location Services & Precise Location toggle) */}
+          {envCaps?.isIOSChrome && !envCaps?.inAppBrowserName && (
+            <div
+              style={{
+                background: DESIGN_TOKENS.colors.skySoft,
+                border: `2px solid ${DESIGN_TOKENS.colors.ink}`,
+                borderRadius: 14,
+                padding: '10px 12px',
+                marginBottom: 12,
+                fontSize: 12,
+                lineHeight: 1.4,
+                fontWeight: 700,
+                color: DESIGN_TOKENS.colors.ink,
+              }}
+              data-testid="ar-ios-chrome-tip"
+            >
+              Using Chrome on iPhone? Check{' '}
+              <strong>Settings → Privacy &amp; Security → Location Services → Chrome → Precise Location ON</strong>{' '}
+              (or open this link in <strong>Safari</strong> for the most reliable iPhone GPS &amp; compass lock).
             </div>
           )}
 

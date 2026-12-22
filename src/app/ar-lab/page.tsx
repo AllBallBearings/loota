@@ -15,6 +15,7 @@ import { ToastStack, type ToastItem } from '@/components/ToastStack';
 import { ARViewport } from '@/components/ar/ARViewport';
 import { CompassWalkView } from '@/components/ar/CompassWalkView';
 import { TrailheadARHud } from '@/components/ar/TrailheadARHud';
+import { useARViewportLock } from '@/components/ar/useARViewportLock';
 import { LootaAudioManager } from '@/lib/ar/audioAndHaptics';
 import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS, type CoinStyle } from '@/lib/ar/experienceConfig';
 import { offsetGpsByEastNorthMeters } from '@/lib/ar/geoMath';
@@ -141,6 +142,8 @@ export default function ARLabPage() {
     setCameraRestartNonce((n) => n + 1);
     pushToast('Reloading AR camera…', 'info');
   }, [pushToast]);
+
+  useARViewportLock(started);
 
   useEffect(() => {
     void detectEnvironmentCapabilities().then((caps) => {
