@@ -14,6 +14,36 @@ export interface PinData {
     name: string;
   };
   collectedAt?: string;
+  maxCollections?: number | null;
+  collectedCount?: number;
+  isExhausted?: boolean;
+  collectedByCurrentUser?: boolean;
+  collections?: { userId: string; name: string; collectedAt: string }[];
+}
+
+export type PrizeTier = 'FOR_FUN' | 'HOST_SUPPLIED' | 'VERIFIED';
+
+export interface PrizeSummary {
+  pinId: string | null;
+  title: string;
+  brand: string | null;
+  verificationLevel: string;
+  totalCount: number;
+  availableCount: number;
+}
+
+export interface ClaimedPrize {
+  id: string;
+  pinId: string | null;
+  title: string;
+  brand: string | null;
+  verificationLevel: string;
+  status: string;
+  /** Won, but the code stays hidden until the hunt ends. */
+  locked?: boolean;
+  revealPayload?: { code?: string; pin?: string; claimUrl?: string; notes?: string };
+  errorMessage?: string;
+  revealToken?: string;
 }
 
 export interface HuntParticipationData {
@@ -51,6 +81,10 @@ export interface HuntData {
   isCompleted?: boolean;
   completedAt?: string;
   winnerId?: string | null;
+  prizeTier?: PrizeTier;
+  maxParticipants?: number | null;
+  collectionLimits?: { objectType: string; maxPerPlayer: number | null }[];
+  prizes?: PrizeSummary[];
   winner?: {
     id: string;
     name: string;

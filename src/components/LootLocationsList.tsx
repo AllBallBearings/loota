@@ -3,6 +3,7 @@
 import React from 'react';
 import { Icons } from '@/components/Icons';
 import { PinData } from '../types/hunt';
+import { remainingLabel } from '@/lib/loot';
 
 interface LootLocationsListProps {
   pins: PinData[];
@@ -88,7 +89,7 @@ const LootLocationsList: React.FC<LootLocationsListProps> = ({
                             })}`
                           : ''
                       }`
-                    : `${isGift ? 'Rare Gift Card' : 'Gold Coin'} · Tap to locate`}
+                    : `${isGift ? 'Rare Gift Card' : 'Gold Coin'} · ${remainingLabel(pin) ?? 'Tap to locate'}`}
                 </span>
               </span>
             </button>

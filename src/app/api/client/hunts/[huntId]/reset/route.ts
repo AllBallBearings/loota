@@ -20,6 +20,7 @@ export async function POST(
       headers: {
         'Content-Type': 'application/json',
         'X-API-Key': process.env.API_KEY_SECRET || '',
+        'X-Admin-Key': request.headers.get('X-Admin-Key') ?? '',
       },
       body: JSON.stringify(body),
     });
