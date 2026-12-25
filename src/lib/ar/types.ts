@@ -16,6 +16,7 @@ export type GpsStatus =
   | 'idle'
   | 'requesting'
   | 'active'
+  | 'coarse'
   | 'denied'
   | 'unavailable'
   | 'timeout';
@@ -62,6 +63,13 @@ export interface SimulatorInput {
   heightDelta: number; // meters/sec
 }
 
+export interface ARHorizonFocusInfo {
+  pinId: string;
+  objectType: LootObjectType;
+  distanceMeters: number;
+  clusterCount: number;
+}
+
 export interface ARTelemetry {
   provider: ARTrackingMode;
   status: ARTrackingStatus;
@@ -70,6 +78,7 @@ export interface ARTelemetry {
   gpsFix: GpsFix | null;
   gpsStatus?: GpsStatus;
   gpsError?: string | null;
+  coarseGpsAccuracyMeters?: number | null;
   headingDeg: number | null;
   yawOffsetDeg: number;
   walkCalibrated: boolean;
@@ -81,6 +90,10 @@ export interface ARTelemetry {
   nearestBearingRad: number; // continuous relative angle for CSS rotation, +right
   focusedPinId: string | null;
   focusedDistanceMeters: number | null;
+  horizonFocus?: ARHorizonFocusInfo | null;
+  lowLightLimitedSec?: number;
+  pocketSleeping?: boolean;
+  powerSaver?: boolean;
   isSummoning: boolean;
   summonProgress: number; // 0..1
   cameraPosition: WorldVec3;
@@ -101,6 +114,8 @@ export interface ARTrackingProvider {
     container: HTMLElement;
     canvas: HTMLCanvasElement;
     callbacks: ARTrackingProviderCallbacks;
+    maxDpr?: number;
+    targetFps?: number;
     onSceneReady: (ctx: {
       scene: THREE.Scene;
       camera: THREE.PerspectiveCamera;
@@ -110,6 +125,8 @@ export interface ARTrackingProvider {
   stop(): void;
   recenter(): void;
   setSimulatorInput?(input: SimulatorInput): void;
+  setMaxDpr?(maxDpr: number): void;
+  setTargetFps?(fps: number): void;
   isCameraHealthy?(): boolean;
 }
 

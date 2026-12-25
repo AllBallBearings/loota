@@ -515,4 +515,76 @@ test.describe('GeoAnchorEngine & SensorHub Spatial Stability Under Continuous GP
     expect(settledNear.worldPos.x).toBeCloseTo(12, 0);
     expect(Math.abs(settledNear.worldPos.z)).toBeLessThan(1.8);
   });
+
+  test('approaching a quarter-mile pin while descending 25 ft downhill adapts object Y to phone elevation instead of stranding it overhead', () => {
+    const pinCoords = offsetGpsByEastNorthMeters(BASE_ORIGIN, 0, 450); // ~0.28 miles North
+    const engine = new GeoAnchorEngine({
+      type: 'geolocation',
+      pins: [
+        {
+          id: 'hill-bottom-pin',
+          order: 0,
+          lat: pinCoords.lat,
+          lng: pinCoords.lng,
+          objectType: 'coin',
+        },
+      ],
+    });
+
+    const t0 = 5_000_000;
+    const camFwd = new THREE.Vector3(0, 0, -1);
+
+    // Start at hilltop elevation y = 10.0m, 450m South of the pin
+    let anchors = engine.update({
+      cameraPosition: new THREE.Vector3(0, 10.0, 0),
+      cameraForward: camFwd,
+      gpsFix: { lat: BASE_ORIGIN.lat, lng: BASE_ORIGIN.lng, accuracy: 4, timestamp: t0 },
+      headingDeg: 0,
+      headingTimestamp: t0,
+      dtSec: 1 / 60,
+    });
+    expect(anchors[0].worldPos.y).toBeCloseTo(9.88, 2);
+    expect(anchors[0].realDistanceMeters).toBeCloseTo(450, 0);
+
+    // Walk 450m North while descending 7.62m (25 ft) in elevation down to y = 2.38m
+    const totalSteps = 180;
+    for (let s = 1; s <= totalSteps; s++) {
+      const frac = s / totalSteps;
+      const northWalked = 450 * frac;
+      const currentPhoneY = 10.0 - 7.62 * frac; // descends 25 ft to 2.38m
+      const gpsNow = offsetGpsByEastNorthMeters(BASE_ORIGIN, 0, northWalked);
+      anchors = engine.update({
+        cameraPosition: new THREE.Vector3(0, currentPhoneY, -northWalked),
+        cameraForward: camFwd,
+        gpsFix: { lat: gpsNow.lat, lng: gpsNow.lng, accuracy: 4, timestamp: t0 + s * 500 },
+        headingDeg: 0,
+        headingTimestamp: t0 + s * 500,
+        dtSec: 0.5,
+      });
+    }
+
+    // Player pauses for 1.5s at the bottom of the hill looking at the coin
+    const destGps = offsetGpsByEastNorthMeters(BASE_ORIGIN, 0, 450);
+    for (let settle = 1; settle <= 3; settle++) {
+      anchors = engine.update({
+        cameraPosition: new THREE.Vector3(0, 2.38, -450),
+        cameraForward: camFwd,
+        gpsFix: { lat: destGps.lat, lng: destGps.lng, accuracy: 4, timestamp: t0 + 95_000 + settle * 500 },
+        headingDeg: 0,
+        headingTimestamp: t0 + 95_000 + settle * 500,
+        dtSec: 0.5,
+      });
+    }
+
+    // Even after crossing inside the 15m local lock radius, horizontal X/Z stayed locked at (0, -450)
+    // AND vertical Y smoothly adapted down 25 ft to current phone level (2.38 - 0.12 = 2.26m)!
+    const finalPin = anchors[0];
+    expect(finalPin.phase).toBe('locked');
+    expect(finalPin.worldPos.x).toBeCloseTo(0, 2);
+    expect(finalPin.worldPos.z).toBeCloseTo(-450, 1);
+    expect(finalPin.worldPos.y).toBeCloseTo(2.26, 1);
+    // True 3D distance to phone is < 0.25m (not 7.6m overhead!), so player can summon & collect!
+    expect(finalPin.realDistanceMeters).toBeLessThan(0.25);
+  });
 });
+

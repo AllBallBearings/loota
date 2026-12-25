@@ -1,11 +1,27 @@
 /* Trailhead Arcade Mobile Web AR Player Styles */
 @import './trailhead-ar-tokens.css';
 
-.ar-stage {
+html.ar-viewport-locked,
+body.ar-viewport-locked {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+body.ar-viewport-locked {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100dvh;
+}
+
+.ar-stage {
+  position: fixed;
+  top: var(--ar-vv-top, 0px);
+  left: var(--ar-vv-left, 0px);
+  width: var(--ar-vv-width, 100%);
+  height: var(--ar-vv-height, 100%);
   overflow: hidden;
   isolation: isolate;
   z-index: 0;
@@ -17,11 +33,11 @@
 }
 
 .ar-stage .toast-stack {
-  top: calc(max(14px, env(safe-area-inset-top)) + 74px);
+  top: calc(env(safe-area-inset-top, 0px) + 84px);
   bottom: auto;
-  left: 12px;
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
   right: auto;
-  max-width: min(360px, calc(100vw - 170px));
+  max-width: min(360px, calc(100vw - 168px));
 }
 
 .ar-canvas-wrap {
@@ -91,6 +107,11 @@
   transform: translate3d(-50%, -50%, 0) scale(1.12);
 }
 
+.ar-reticle--horizon {
+  opacity: 0.94;
+  transform: translate3d(-50%, -50%, 0) scale(1.06);
+}
+
 .ar-reticle__corner {
   position: absolute;
   width: 18px;
@@ -101,6 +122,10 @@
 
 .ar-reticle--locked .ar-reticle__corner {
   border-color: var(--loota-ar-gold);
+}
+
+.ar-reticle--horizon .ar-reticle__corner {
+  border-color: var(--loota-ar-gold-bright);
 }
 
 .ar-reticle__corner--tl {
@@ -145,7 +170,10 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: max(14px, env(safe-area-inset-top)) 12px max(18px, env(safe-area-inset-bottom));
+  padding-top: calc(env(safe-area-inset-top, 0px) + 14px);
+  padding-right: calc(env(safe-area-inset-right, 0px) + 12px);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+  padding-left: calc(env(safe-area-inset-left, 0px) + 12px);
 }
 
 .ar-hud__interactive {
@@ -153,6 +181,8 @@
 }
 
 .ar-hud-top {
+  position: relative;
+  z-index: 26;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -177,6 +207,19 @@
   padding: 7px 10px;
   flex-shrink: 0;
   transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.ar-progress-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--loota-ar-gold-soft);
+  border: 2px solid var(--loota-ar-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--loota-ar-gold-text);
+  flex-shrink: 0;
 }
 
 .ar-progress-pill--bounce {
@@ -247,13 +290,27 @@
 }
 
 @media (max-width: 410px) {
-  .ar-progress-pill {
+  .ar-hud-top {
     gap: 6px;
-    padding: 6px 8px;
+  }
+
+  .ar-progress-pill {
+    gap: 5px;
+    padding: 5px 7px;
+  }
+
+  .ar-progress-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+
+  .ar-progress-stat__label {
+    font-size: 8.5px;
   }
 
   .ar-progress-stat__val {
-    font-size: 17px;
+    font-size: 16px;
   }
 
   .ar-status-row {
@@ -262,7 +319,7 @@
 
   .ar-pill-btn {
     gap: 4px;
-    padding: 6px 7px;
+    padding: 6px 6.5px;
     font-size: 11px;
   }
 }
@@ -328,13 +385,8 @@
 .ar-hud-bottom {
   display: flex;
   align-items: flex-end;
-  justify-content: space-between;
+  justify-content: center;
   gap: 6px;
-}
-
-.ar-hud-bottom > :first-child,
-.ar-hud-bottom > :last-child {
-  margin-bottom: 48px;
 }
 
 .ar-hud-center {
@@ -463,20 +515,19 @@
   text-shadow: 0 1.5px 0 rgba(22, 38, 29, 0.45);
 }
 
-/* Collapsible Mini Sonar Radar */
+/* Collapsible Mini Sonar Radar (flows inside .ar-status-stack so it never collides with GPS/Walk chips) */
 .ar-miniradar {
-  position: absolute;
-  right: 12px;
-  top: calc(max(14px, env(safe-area-inset-top)) + 74px);
-  z-index: 22;
+  position: relative;
+  margin-top: 2px;
+  flex-shrink: 0;
   transform: translateZ(0);
-  width: 132px;
-  height: 132px;
-  border-radius: 26px;
+  width: 122px;
+  height: 122px;
+  border-radius: 24px;
   background: var(--loota-ar-surface);
   border: 2.5px solid var(--loota-ar-ink);
   box-shadow: 0 4px 0 var(--loota-ar-ink), 0 12px 24px rgba(22, 38, 29, 0.28);
-  padding: 7px;
+  padding: 6px;
   pointer-events: auto;
 }
 
@@ -498,8 +549,8 @@
 /* Debug Drawer */
 .ar-debug-panel {
   position: absolute;
-  left: 12px;
-  bottom: calc(max(18px, env(safe-area-inset-bottom)) + 100px);
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 100px);
   z-index: 26;
   transform: translateZ(0);
   width: min(320px, calc(100vw - 24px));
@@ -543,10 +594,15 @@
   background-image: radial-gradient(rgba(22, 38, 29, 0.07) 1px, transparent 1px);
   background-size: 20px 20px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: max(18px, env(safe-area-inset-top)) 16px max(18px, env(safe-area-inset-bottom));
+  justify-content: flex-start;
+  padding-top: calc(env(safe-area-inset-top, 0px) + 18px);
+  padding-right: calc(env(safe-area-inset-right, 0px) + 16px);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 24px);
+  padding-left: calc(env(safe-area-inset-left, 0px) + 16px);
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .ar-overlay-screen--translucent {
@@ -556,7 +612,8 @@
 }
 
 .ar-sheet {
-  margin-block: auto;
+  margin: auto 0;
+  flex-shrink: 0;
   width: min(440px, 100%);
   background: var(--loota-ar-surface);
   color: var(--loota-ar-ink);
@@ -577,7 +634,7 @@
   color: var(--loota-ar-ink);
   border: 2px solid var(--loota-ar-ink);
   border-radius: 12px;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   outline: none;
 }
@@ -637,8 +694,8 @@
 /* Simulator on-screen directional pad */
 .ar-sim-controls {
   position: absolute;
-  right: 12px;
-  bottom: calc(max(18px, env(safe-area-inset-bottom)) + 174px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 174px);
   z-index: 24;
   transform: translateZ(0);
   display: grid;
@@ -650,8 +707,8 @@
 
 @media (max-height: 540px) {
   .ar-sim-controls {
-    right: 100px;
-    bottom: max(18px, env(safe-area-inset-bottom));
+    right: calc(env(safe-area-inset-right, 0px) + 100px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
   }
 }
 
@@ -680,8 +737,8 @@
 /* On-screen Map Alignment Popover (zero-refresh GPS re-sync & manual rotation) */
 .ar-align-panel {
   position: absolute;
-  right: 12px;
-  bottom: calc(max(18px, env(safe-area-inset-bottom)) + 56px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 56px);
   z-index: 26;
   transform: translateZ(0);
   width: min(332px, calc(100vw - 24px));
@@ -811,3 +868,346 @@
   cursor: pointer;
   padding: 4px 10px;
 }
+
+/* Low-light action row inside tracking hint banner */
+.ar-tracking-hint__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* Pocket Saver OLED dark veil when phone is lowered toward ground */
+.ar-pocket-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 28;
+  background: rgba(6, 12, 9, 0.94);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  pointer-events: auto;
+}
+
+.ar-pocket-veil__badge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  color: var(--loota-ar-surface);
+  max-width: 280px;
+}
+
+.ar-pocket-veil__badge strong {
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.ar-pocket-veil__badge span {
+  font-size: 13px;
+  color: rgba(255, 253, 248, 0.72);
+  line-height: 1.4;
+}
+
+/* Zero-camera OLED Compass Walk Saver screen */
+.ar-walk-screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: radial-gradient(circle at 50% 42%, #13281c 0%, #07110c 72%);
+  color: var(--loota-ar-surface);
+  padding-top: calc(env(safe-area-inset-top, 0px) + 14px);
+  padding-right: calc(env(safe-area-inset-right, 0px) + 14px);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+  padding-left: calc(env(safe-area-inset-left, 0px) + 14px);
+}
+
+.ar-walk-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ar-walk-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 8px 0;
+}
+
+.ar-walk-subtitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(24, 169, 87, 0.16);
+  border: 1px solid rgba(38, 194, 107, 0.35);
+  color: var(--loota-ar-meadow-soft);
+  font-family: var(--font-jetbrains-mono, monospace);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.ar-walk-title {
+  margin: 0;
+  font-family: var(--font-bricolage, system-ui, sans-serif);
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--loota-ar-surface);
+}
+
+.ar-walk-arrival-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: rgba(255, 84, 40, 0.22);
+  border: 1.5px solid var(--loota-ar-blaze-bright);
+  color: var(--loota-ar-gold-soft);
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.ar-walk-compass-ring {
+  position: relative;
+  width: min(240px, 62vw);
+  height: min(240px, 62vw);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 6px 0;
+}
+
+.ar-walk-radar-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.ar-walk-arrow {
+  position: relative;
+  z-index: 2;
+  width: 84px;
+  height: 84px;
+  transition: transform 160ms ease-out;
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.55));
+}
+
+.ar-walk-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.ar-walk-distance-val {
+  font-family: var(--font-bricolage, system-ui, sans-serif);
+  font-size: 38px;
+  font-weight: 800;
+  line-height: 1.05;
+  color: var(--loota-ar-gold-bright);
+}
+
+.ar-walk-distance-meta {
+  font-family: var(--font-jetbrains-mono, monospace);
+  font-size: 12px;
+  font-weight: 700;
+  color: rgba(255, 253, 248, 0.78);
+}
+
+.ar-walk-footer {
+  width: min(360px, 100%);
+  margin: 0 auto;
+}
+
+/* Consolidated AR Settings / Calibration / Tools Menu */
+.ar-menu-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  background: rgba(22, 38, 29, 0.28);
+  pointer-events: auto;
+}
+
+.ar-menu-panel {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 58px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  z-index: 27;
+  transform: translateZ(0);
+  width: min(336px, calc(100vw - 24px));
+  max-height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 76px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px;
+  font-size: 12.5px;
+  pointer-events: auto;
+}
+
+.ar-menu-panel--bottom {
+  top: auto;
+  right: auto;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+  transform: translate3d(-50%, 0, 0);
+  width: min(352px, calc(100vw - 24px));
+  max-height: 62%;
+}
+
+.ar-menu-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ar-menu-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ar-menu-title {
+  font-family: var(--font-bricolage, system-ui, sans-serif);
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--loota-ar-ink);
+  line-height: 1.15;
+}
+
+.ar-menu-sub {
+  font-family: var(--font-jetbrains-mono, monospace);
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--loota-ar-ink3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ar-menu-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1.5px solid rgba(22, 38, 29, 0.12);
+}
+
+.ar-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ar-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  background: var(--loota-ar-surface-alt);
+  color: var(--loota-ar-ink);
+  border: 2px solid var(--loota-ar-ink);
+  border-radius: 13px;
+  box-shadow: 0 2.5px 0 var(--loota-ar-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 90ms ease, box-shadow 90ms ease, background 120ms ease;
+}
+
+.ar-menu-item:active {
+  transform: translateY(1.5px);
+  box-shadow: 0 1px 0 var(--loota-ar-ink);
+}
+
+.ar-menu-item--highlight {
+  background: var(--loota-ar-meadow-soft);
+}
+
+.ar-menu-item--warn {
+  background: var(--loota-ar-gold-soft);
+}
+
+.ar-menu-item__left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.ar-menu-item__icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--loota-ar-surface);
+  border: 1.5px solid var(--loota-ar-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--loota-ar-ink);
+}
+
+.ar-menu-item__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ar-menu-item__label {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--loota-ar-ink);
+}
+
+.ar-menu-item__desc {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--loota-ar-ink3);
+  line-height: 1.25;
+  margin-top: 1px;
+}
+
+.ar-menu-toggles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.ar-menu-divider {
+  height: 1.5px;
+  background: rgba(22, 38, 29, 0.12);
+  margin: 10px 0 8px;
+}
+
+.ar-menu-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--loota-ar-meadow);
+  flex-shrink: 0;
+}
+
+.ar-menu-dot--warn {
+  background: var(--loota-ar-gold);
+}
+
+

@@ -13,7 +13,9 @@ import { Icons } from '@/components/Icons';
 import { LootaLogoMark } from '@/components/LootaLogo';
 import { ToastStack, type ToastItem } from '@/components/ToastStack';
 import { ARViewport } from '@/components/ar/ARViewport';
+import { CompassWalkView } from '@/components/ar/CompassWalkView';
 import { TrailheadARHud } from '@/components/ar/TrailheadARHud';
+import { useARViewportLock } from '@/components/ar/useARViewportLock';
 import { LootaAudioManager } from '@/lib/ar/audioAndHaptics';
 import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS, type CoinStyle } from '@/lib/ar/experienceConfig';
 import { offsetGpsByEastNorthMeters } from '@/lib/ar/geoMath';
@@ -96,7 +98,9 @@ export default function ARLabPage() {
   const [coinStyle, setCoinStyle] = useState<CoinStyle>(
     AR_GAMEPLAY_CONFIG.coinStyle as CoinStyle
   );
-  const [showHorizon, setShowHorizon] = useState(true);
+  const [showHorizon, setShowHorizon] = useState(false);
+  const [powerSaver, setPowerSaver] = useState(false);
+  const [walkMode, setWalkMode] = useState(false);
   const [isSummoning, setIsSummoning] = useState(false);
   const [recenterNonce, setRecenterNonce] = useState(0);
   const [cameraRestartNonce, setCameraRestartNonce] = useState(0);
@@ -138,6 +142,8 @@ export default function ARLabPage() {
     setCameraRestartNonce((n) => n + 1);
     pushToast('Reloading AR camera…', 'info');
   }, [pushToast]);
+
+  useARViewportLock(started);
 
   useEffect(() => {
     void detectEnvironmentCapabilities().then((caps) => {
@@ -189,6 +195,7 @@ export default function ARLabPage() {
   const exitLab = () => {
     sensorHubRef.current?.dispose();
     setGeoOrigin(null);
+    setWalkMode(false);
     setIsSummoning(false);
     setStarted(false);
     setTelemetry(null);
@@ -352,6 +359,29 @@ export default function ARLabPage() {
     );
   }
 
+  if (walkMode && activeHunt.type === 'geolocation') {
+    return (
+      <div className="ar-stage" data-testid="ar-lab-active">
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+        <CompassWalkView
+          huntName="AR Lab · GPS Lock"
+          pins={activeHunt.pins}
+          collectedPinIds={collectedIds}
+          collectedCount={collectedIds.size}
+          remainingCount={Math.max(0, activeHunt.pins.length - collectedIds.size)}
+          sensorHub={sensorHubRef.current!}
+          onWakeAR={() => {
+            setWalkMode(false);
+            setCameraFrozen(false);
+            setCameraFrozenReason(null);
+            pushToast('Waking AR camera…', 'info');
+          }}
+          onExit={exitLab}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="ar-stage" data-testid="ar-lab-active">
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
@@ -362,6 +392,7 @@ export default function ARLabPage() {
         preferredMode={preferredMode}
         coinStyle={coinStyle}
         showHorizon={showHorizon}
+        powerSaver={powerSaver}
         isSummoning={isSummoning}
         recenterNonce={recenterNonce}
         cameraRestartNonce={cameraRestartNonce}
@@ -395,6 +426,7 @@ export default function ARLabPage() {
         activeMode={resolvedMode}
         coinStyle={coinStyle}
         showHorizon={showHorizon}
+        powerSaver={powerSaver}
         isSummoning={isSummoning}
         muted={muted}
         cameraFrozen={cameraFrozen}
@@ -409,6 +441,27 @@ export default function ARLabPage() {
         }}
         onCoinStyleChange={setCoinStyle}
         onToggleHorizon={() => setShowHorizon((v) => !v)}
+        onTogglePowerSaver={() => {
+          setPowerSaver((prev) => {
+            const next = !prev;
+            pushToast(
+              next
+                ? 'Battery Saver ON (1x resolution · 30 FPS)'
+                : 'Battery Saver set to Auto',
+              'info'
+            );
+            return next;
+          });
+        }}
+        onEnterWalkMode={
+          activeHunt.type === 'geolocation'
+            ? () => {
+                setIsSummoning(false);
+                setWalkMode(true);
+                pushToast('Camera & SLAM paused — Walk Saver active', 'ok');
+              }
+            : undefined
+        }
         onToggleMute={() => {
           setMuted((prev) => {
             audioRef.current?.setMuted(!prev);

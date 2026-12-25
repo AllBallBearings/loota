@@ -219,12 +219,13 @@ a {
 }
 
 .topbar {
-  height: var(--topbar-h);
+  min-height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px));
+  height: auto;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 1rem;
-  padding: 0 1.15rem;
+  padding: env(safe-area-inset-top, 0px) calc(1.15rem + env(safe-area-inset-right, 0px)) 0 calc(1.15rem + env(safe-area-inset-left, 0px));
   background: rgba(255, 253, 248, 0.92);
   backdrop-filter: blur(14px);
   border-bottom: 2px solid var(--outline);
@@ -2956,8 +2957,12 @@ a {
   :root { --topbar-h: 54px; }
 
   .topbar {
-    padding: 0 0.75rem;
+    padding: env(safe-area-inset-top, 0px) calc(0.75rem + env(safe-area-inset-right, 0px)) 0 calc(0.75rem + env(safe-area-inset-left, 0px));
     gap: 0.5rem;
+  }
+
+  .input {
+    font-size: 16px;
   }
 
   .brand__reel,

@@ -115,6 +115,8 @@ export class EighthWallProvider implements ARTrackingProvider {
   private xr8: XR8Global | null = null;
   private running = false;
   private stopped = false;
+  private maxDpr = 1.5;
+  private syncBufferFn: (() => void) | null = null;
   private lastFrameMs = 0;
   private contextLost = false;
   private cameraVideo: HTMLVideoElement | null = null;
@@ -128,13 +130,15 @@ export class EighthWallProvider implements ARTrackingProvider {
     container: HTMLElement;
     canvas: HTMLCanvasElement;
     callbacks: ARTrackingProviderCallbacks;
+    maxDpr?: number;
     onSceneReady: (ctx: {
       scene: THREE.Scene;
       camera: THREE.PerspectiveCamera;
       renderer: THREE.WebGLRenderer;
     }) => void;
   }): Promise<void> {
-    const { container, canvas, callbacks, onSceneReady } = params;
+    const { container, canvas, callbacks, maxDpr = 1.5, onSceneReady } = params;
+    this.maxDpr = Math.max(0.75, Math.min(2, maxDpr));
     callbacks.onStatusChange?.('initializing', 'Loading 8th Wall 6DoF SLAM runtime…');
 
     const keepCanvasCssFull = () => {
@@ -142,16 +146,15 @@ export class EighthWallProvider implements ARTrackingProvider {
       canvas.style.height = '100%';
     };
 
-    // Size the WebGL drawing buffer to match the full viewport container at up to 2x DPR.
+    // Size the WebGL drawing buffer to match the full viewport container at a battery-friendly DPR
+    // (1.5x default cuts GPU pixel shading by ~44% vs 2x; 1.0x in Battery Saver cuts by 75%).
     // IMPORTANT: Never call this inside XR8's onCanvasSizeChange callback — XR8 detects
     // canvas.width/height changes on the next frame and propagates onCanvasSizeChange in
-    // lockstep to GlTextureRenderer, Threejs, and XrController. Mutating canvas.width inside
-    // onCanvasSizeChange causes XR8 to cache the new width without notifying GlTextureRenderer,
-    // leaving the camera feed stuck in a sub-rectangle of the screen.
+    // lockstep to GlTextureRenderer, Threejs, and XrController.
     const syncCanvasBuffer = () => {
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, this.maxDpr);
       const targetW = Math.max(1, Math.round(w * dpr));
       const targetH = Math.max(1, Math.round(h * dpr));
 
@@ -174,6 +177,7 @@ export class EighthWallProvider implements ARTrackingProvider {
         syncCanvasBuffer();
       });
     };
+    this.syncBufferFn = scheduleSyncCanvasBuffer;
     const onOrientationChange = () => {
       scheduleSyncCanvasBuffer();
       if (orientationTimer !== null) window.clearTimeout(orientationTimer);
@@ -466,6 +470,13 @@ export class EighthWallProvider implements ARTrackingProvider {
     return true;
   }
 
+  public setMaxDpr(maxDpr: number): void {
+    const next = Math.max(0.75, Math.min(2, maxDpr));
+    if (Math.abs(next - this.maxDpr) < 0.01) return;
+    this.maxDpr = next;
+    this.syncBufferFn?.();
+  }
+
   public recenter(): void {
     this.xr8?.XrController.recenter();
   }
@@ -473,6 +484,7 @@ export class EighthWallProvider implements ARTrackingProvider {
   public stop(): void {
     this.stopped = true;
     this.running = false;
+    this.syncBufferFn = null;
     this.resizeCleanup?.();
     this.resizeCleanup = null;
     this.healthCleanup?.();

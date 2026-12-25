@@ -27,7 +27,9 @@ import { LootaLogoMark } from '@/components/LootaLogo';
 import { LootToken3D } from '@/components/LootToken3D';
 import { ToastStack, type ToastItem } from '@/components/ToastStack';
 import { ARViewport } from './ARViewport';
+import { CompassWalkView } from './CompassWalkView';
 import { TrailheadARHud } from './TrailheadARHud';
+import { useARViewportLock } from './useARViewportLock';
 import { LootaAudioManager } from '@/lib/ar/audioAndHaptics';
 import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS, type CoinStyle } from '@/lib/ar/experienceConfig';
 import {
@@ -103,6 +105,8 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
     AR_GAMEPLAY_CONFIG.coinStyle as CoinStyle
   );
   const [showHorizon, setShowHorizon] = useState(false);
+  const [powerSaver, setPowerSaver] = useState(false);
+  const [walkMode, setWalkMode] = useState(false);
   const [isSummoning, setIsSummoning] = useState(false);
   const [recenterNonce, setRecenterNonce] = useState(0);
   const [cameraRestartNonce, setCameraRestartNonce] = useState(0);
@@ -171,6 +175,8 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
     setCameraRestartNonce((n) => n + 1);
     pushToast('Reloading AR camera…', 'info');
   }, [pushToast]);
+
+  useARViewportLock(stage === 'playing');
 
   // Cleanup sensors & audio on unmount
   useEffect(() => {
@@ -270,6 +276,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
     let polling = false;
     const interval = window.setInterval(async () => {
       if (polling) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       try {
         polling = true;
         const fresh = await fetchHuntState();
@@ -631,6 +638,28 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
             </div>
           )}
 
+          {/* Chrome on iPhone tip (WKWebView separate Location Services & Precise Location toggle) */}
+          {envCaps?.isIOSChrome && !envCaps?.inAppBrowserName && (
+            <div
+              style={{
+                background: DESIGN_TOKENS.colors.skySoft,
+                border: `2px solid ${DESIGN_TOKENS.colors.ink}`,
+                borderRadius: 14,
+                padding: '10px 12px',
+                marginBottom: 12,
+                fontSize: 12,
+                lineHeight: 1.4,
+                fontWeight: 700,
+                color: DESIGN_TOKENS.colors.ink,
+              }}
+              data-testid="ar-ios-chrome-tip"
+            >
+              Using Chrome on iPhone? Check{' '}
+              <strong>Settings → Privacy &amp; Security → Location Services → Chrome → Precise Location ON</strong>{' '}
+              (or open this link in <strong>Safari</strong> for the most reliable iPhone GPS &amp; compass lock).
+            </div>
+          )}
+
           {/* Loot Summary Chips */}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
             {coinCount > 0 && (
@@ -971,7 +1000,31 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
     );
   }
 
-  // ---------------- STAGE 2: ACTIVE AR SESSION ----------------
+  // ---------------- STAGE 2: ACTIVE AR SESSION (OR CAMERA-OFF WALK SAVER) ----------------
+  if (walkMode && hunt.type === 'geolocation') {
+    return (
+      <div className="ar-stage" data-testid="ar-active-stage">
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+        <CompassWalkView
+          huntName={hunt.name || 'Loota Hunt'}
+          pins={hunt.pins}
+          collectedPinIds={localCollectedIds}
+          collectedCount={Math.max(myCollectedCount, totalCollectedCount)}
+          remainingCount={remainingCount}
+          sensorHub={sensorHubRef.current!}
+          onWakeAR={() => {
+            setWalkMode(false);
+            setCameraFrozen(false);
+            setCameraFrozenReason(null);
+            void audioRef.current?.unlock();
+            pushToast('Waking AR camera…', 'info');
+          }}
+          onExit={() => router.push(`/hunt/${hunt.id}`)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="ar-stage" data-testid="ar-active-stage">
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
@@ -1012,6 +1065,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         preferredMode={preferredMode}
         coinStyle={coinStyle}
         showHorizon={showHorizon}
+        powerSaver={powerSaver}
         isSummoning={isSummoning}
         recenterNonce={recenterNonce}
         cameraRestartNonce={cameraRestartNonce}
@@ -1036,6 +1090,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         activeMode={resolvedMode}
         coinStyle={coinStyle}
         showHorizon={showHorizon}
+        powerSaver={powerSaver}
         isSummoning={isSummoning}
         muted={muted}
         cameraFrozen={cameraFrozen}
@@ -1050,6 +1105,27 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         }}
         onCoinStyleChange={setCoinStyle}
         onToggleHorizon={() => setShowHorizon((v) => !v)}
+        onTogglePowerSaver={() => {
+          setPowerSaver((prev) => {
+            const next = !prev;
+            pushToast(
+              next
+                ? 'Battery Saver ON (1x resolution · 30 FPS)'
+                : 'Battery Saver set to Auto',
+              'info'
+            );
+            return next;
+          });
+        }}
+        onEnterWalkMode={
+          hunt.type === 'geolocation'
+            ? () => {
+                setIsSummoning(false);
+                setWalkMode(true);
+                pushToast('Camera & SLAM paused — saving battery while you walk', 'ok');
+              }
+            : undefined
+        }
         onToggleMute={() => {
           setMuted((prev) => {
             audioRef.current?.setMuted(!prev);
@@ -1068,6 +1144,15 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
               pushToast(
                 'Location is blocked — enable Location for Safari/Chrome in Settings.',
                 'danger'
+              );
+            } else if (
+              hunt.type === 'geolocation' &&
+              sensorHubRef.current?.getGpsStatus() === 'coarse'
+            ) {
+              pushToast(
+                sensorHubRef.current.getGpsError() ||
+                  'Location is approximate — enable Precise Location in browser Settings.',
+                'warn'
               );
             } else {
               pushToast(
