@@ -12,7 +12,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import type { HuntData } from '@/types/hunt';
+import type { ClaimedPrize, HuntData } from '@/types/hunt';
+import { PrizeRevealCard } from '@/components/PrizeRevealCard';
+import {
+  isPinExhausted,
+  pinCollectors,
+  PRIZE_TIER_LABELS,
+  remainingLabel,
+  unavailablePinIds,
+  withPinsHidden,
+} from '@/lib/loot';
 import { Icons } from '@/components/Icons';
 import { LootaLogoMark } from '@/components/LootaLogo';
 import { LootToken3D } from '@/components/LootToken3D';
@@ -36,6 +45,8 @@ import type {
 import {
   cleanPhoneDigits,
   collectPinAsWebPlayer,
+  fetchMyPrizes,
+  sendHeartbeat,
   formatUSPhone,
   getOrCreateWebPlayer,
   isValidUSPhone,
@@ -104,6 +115,32 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
   const [anchors, setAnchors] = useState<ARPinAnchorState[]>([]);
   const [localCollectedIds, setLocalCollectedIds] = useState<Set<string>>(() => new Set());
   const [myCollectedCount, setMyCollectedCount] = useState(0);
+
+  const [myPrizes, setMyPrizes] = useState<ClaimedPrize[]>([]);
+  const [revealed, setRevealed] = useState<ClaimedPrize | null>(null);
+  const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
+
+  // Simulator movement is synthetic, so it never reports a real position.
+  const currentLocation = useCallback((mode: ARTrackingMode) => {
+    if (mode === 'simulator') return undefined;
+    const fix = sensorHubRef.current?.getWeightedGpsFix();
+    return fix ? { lat: fix.lat, lng: fix.lng, accuracyMeters: fix.accuracy } : undefined;
+  }, []);
+
+  useEffect(() => {
+    if (!playerUserId || (stage !== 'join' && stage !== 'victory')) return;
+    void fetchMyPrizes(huntId, playerUserId).then(setMyPrizes).catch(() => {});
+  }, [huntId, playerUserId, stage]);
+
+  useEffect(() => {
+    if (stage !== 'playing' || !playerUserId) return;
+    const beat = () => {
+      const location = currentLocation(resolvedMode);
+      if (location) void sendHeartbeat(huntId, playerUserId, location).catch(() => {});
+    };
+    const interval = window.setInterval(beat, 30000);
+    return () => window.clearInterval(interval);
+  }, [stage, huntId, playerUserId, resolvedMode, currentLocation]);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -199,19 +236,15 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         if (cancelled) return;
         setHunt(data);
 
-        const alreadyCollected = new Set(
-          data.pins.filter((p) => p.collectedByUserId).map((p) => p.id)
-        );
-        setLocalCollectedIds(alreadyCollected);
+        setLocalCollectedIds(unavailablePinIds(data, stored.userId));
 
         if (stored.userId) {
           setMyCollectedCount(
-            data.pins.filter((p) => p.collectedByUserId === stored.userId).length
+            data.pins.filter((p) => pinCollectors(p).some((c) => c.userId === stored.userId)).length
           );
         }
 
-        const allCollected =
-          data.pins.length > 0 && data.pins.every((p) => Boolean(p.collectedByUserId));
+        const allCollected = data.pins.length > 0 && data.pins.every(isPinExhausted);
         setStage((current) => {
           if (current === 'playing') return current;
           return data.isCompleted || allCollected ? 'victory' : 'join';
@@ -242,17 +275,14 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         const fresh = await fetchHuntState();
         if (cancelled) return;
         setHunt(fresh);
-        const serverCollected = new Set(
-          fresh.pins.filter((p) => p.collectedByUserId).map((p) => p.id)
-        );
+        const serverCollected = unavailablePinIds(fresh, playerUserId);
         setLocalCollectedIds((prev) => {
           const merged = new Set(prev);
           serverCollected.forEach((id) => merged.add(id));
           return merged;
         });
 
-        const allCollected =
-          fresh.pins.length > 0 && fresh.pins.every((p) => Boolean(p.collectedByUserId));
+        const allCollected = fresh.pins.length > 0 && fresh.pins.every(isPinExhausted);
         if (fresh.isCompleted || allCollected) {
           audioRef.current?.playVictoryFanfare();
           setStage('victory');
@@ -268,7 +298,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [stage, fetchHuntState]);
+  }, [stage, fetchHuntState, playerUserId]);
 
   // Spacebar support for Hold-to-Summon in Desktop Simulator
   useEffect(() => {
@@ -325,14 +355,15 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           huntId: hunt.id,
           userId: player.userId,
           phone: cleanedDigits,
+          location: currentLocation(launchMode),
         });
       }
 
       // Refresh hunt with userId context
       const freshHunt = await fetchHuntState(player.userId);
       setHunt(freshHunt);
-      setLocalCollectedIds(new Set(freshHunt.pins.filter((p) => p.collectedByUserId).map((p) => p.id)));
-      if (freshHunt.isCompleted || (freshHunt.pins.length && freshHunt.pins.every((p) => p.collectedByUserId))) {
+      setLocalCollectedIds(unavailablePinIds(freshHunt, player.userId));
+      if (freshHunt.isCompleted || (freshHunt.pins.length && freshHunt.pins.every(isPinExhausted))) {
         setStage('victory');
         return;
       }
@@ -377,9 +408,25 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           huntId: hunt.id,
           pinId,
           userId: playerUserId,
+          location: currentLocation(resolvedMode),
         });
 
         confirmed = true;
+        if (result.claimedPrize) {
+          const prize = result.claimedPrize;
+          setRevealed(prize);
+          setMyPrizes((prev) => [...prev.filter((p) => p.id !== prize.id), prize]);
+        }
+        if (result.refusal) {
+          confirmed = false;
+          setLocalCollectedIds((prev) => {
+            const next = new Set(prev);
+            next.delete(pinId);
+            return next;
+          });
+          pushToast(result.refusal, 'info');
+          return;
+        }
         if (result.alreadyCollected) {
           pushToast(`Someone just grabbed that ${itemLabel}!`, 'info');
         } else {
@@ -393,11 +440,12 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         // Refresh hunt state so leaderboard / winner contact info are immediately current
         const updated = await fetchHuntState(playerUserId);
         setHunt(updated);
+        setLocalCollectedIds(unavailablePinIds(updated, playerUserId));
 
         const allDone =
           result.huntCompleted ||
           updated.isCompleted ||
-          (updated.pins.length > 0 && updated.pins.every((p) => Boolean(p.collectedByUserId)));
+          (updated.pins.length > 0 && updated.pins.every(isPinExhausted));
 
         if (allDone) {
           audioRef.current?.playVictoryFanfare();
@@ -417,7 +465,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         }
       }
     },
-    [hunt, playerUserId, fetchHuntState, pushToast]
+    [hunt, playerUserId, fetchHuntState, pushToast, currentLocation, resolvedMode]
   );
 
   const handleTelemetry = useCallback((t: ARTelemetry, nextAnchors: ARPinAnchorState[]) => {
@@ -426,6 +474,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
   }, []);
 
   const handleFocusChange = useCallback((pinId: string | null) => {
+    setFocusedPinId(pinId);
     if (pinId) {
       audioRef.current?.playFocusTick();
     } else {
@@ -445,8 +494,13 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
 
   const remainingCount = useMemo(() => {
     if (!hunt) return 0;
-    return hunt.pins.filter((p) => !p.collectedByUserId && !localCollectedIds.has(p.id)).length;
+    return hunt.pins.filter((p) => !localCollectedIds.has(p.id)).length;
   }, [hunt, localCollectedIds]);
+
+  const arHunt = useMemo(
+    () => (hunt ? withPinsHidden(hunt, localCollectedIds, playerUserId ?? 'taken') : null),
+    [hunt, localCollectedIds, playerUserId]
+  );
 
   const totalCollectedCount = useMemo(() => {
     if (!hunt) return 0;
@@ -456,18 +510,19 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
   // Sorted leaderboard for Victory Podium
   const leaderboard = useMemo(() => {
     if (!hunt) return [];
-    const map = new Map<string, { id: string; name: string; count: number }>();
-    for (const pin of hunt.pins) {
-      if (!pin.collectedByUserId) continue;
-      const uid = pin.collectedByUserId;
-      const name =
-        pin.collectedByUser?.name ||
-        (uid === playerUserId ? playerName || 'You' : 'Hunter');
+    // Mirrors the server's ranking: most coins (all loot if there are none), first to get there.
+    const coins = hunt.pins.filter((p) => (p.objectType ?? 'coin') === 'coin');
+    const map = new Map<string, { id: string; name: string; count: number; last: string }>();
+    for (const collector of (coins.length ? coins : hunt.pins).flatMap(pinCollectors)) {
+      const { userId: uid, collectedAt } = collector;
+      const name = collector.name || (uid === playerUserId ? playerName || 'You' : 'Hunter');
       const existing = map.get(uid);
-      if (existing) existing.count += 1;
-      else map.set(uid, { id: uid, name, count: 1 });
+      if (existing) {
+        existing.count += 1;
+        if (String(collectedAt) > existing.last) existing.last = String(collectedAt);
+      } else map.set(uid, { id: uid, name, count: 1, last: String(collectedAt) });
     }
-    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.last.localeCompare(b.last));
   }, [hunt, playerUserId, playerName]);
 
   const isCurrentUserWinner = Boolean(
@@ -635,6 +690,18 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
               </span>
             )}
           </div>
+
+          <p data-testid="ar-prize-tier" style={{ margin: '0 0 12px', fontSize: 12.5, fontWeight: 800 }}>
+            {PRIZE_TIER_LABELS[hunt.prizeTier ?? 'FOR_FUN']}
+          </p>
+
+          {myPrizes.length > 0 && (
+            <div style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
+              {myPrizes.map((prize) => (
+                <PrizeRevealCard key={prize.id} prize={prize} />
+              ))}
+            </div>
+          )}
 
           {/* Player Name + Required 10-Digit Phone */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 12 }}>
@@ -820,9 +887,17 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
                     </span>
                   </span>
                   <span style={{ fontFamily: 'var(--font-jetbrains-mono, monospace)' }}>
-                    {entry.count} loot
+                    {entry.count} {hunt.pins.some((p) => (p.objectType ?? 'coin') === 'coin') ? 'coins' : 'loot'}
                   </span>
                 </div>
+              ))}
+            </div>
+          )}
+
+          {myPrizes.length > 0 && (
+            <div style={{ display: 'grid', gap: 8, marginBottom: 14 }}>
+              {myPrizes.map((prize) => (
+                <PrizeRevealCard key={prize.id} prize={prize} />
               ))}
             </div>
           )}
@@ -901,8 +976,38 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
     <div className="ar-stage" data-testid="ar-active-stage">
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
+      {revealed && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Prize unlocked"
+          style={{ position: 'fixed', inset: 0, zIndex: 60, display: 'grid', placeItems: 'center', padding: 20, background: 'rgba(0,0,0,0.6)' }}
+        >
+          <div style={{ width: 'min(360px, 100%)', display: 'grid', gap: 10 }}>
+            <PrizeRevealCard prize={revealed} />
+            <button type="button" className="ar-cta ar-cta--blaze" onClick={() => setRevealed(null)}>
+              Keep hunting
+            </button>
+          </div>
+        </div>
+      )}
+
+      {(() => {
+        const focused = hunt.pins.find((p) => p.id === focusedPinId);
+        const label = focused && remainingLabel(focused);
+        return label ? (
+          <span
+            className="badge badge--gold"
+            data-testid="ar-pin-remaining"
+            style={{ position: 'fixed', top: 110, left: '50%', transform: 'translateX(-50%)', zIndex: 40 }}
+          >
+            {label}
+          </span>
+        ) : null;
+      })()}
+
       <ARViewport
-        hunt={hunt}
+        hunt={arHunt!}
         sensorHub={sensorHubRef.current!}
         preferredMode={preferredMode}
         coinStyle={coinStyle}

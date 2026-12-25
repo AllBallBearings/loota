@@ -1,7 +1,8 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import { prisma } from '@/lib/prisma';
+import { isAdminRequest } from '@/lib/adminAuth';
+import { resetHuntProgress } from '@/lib/prizes/reset';
+import { HttpError } from '@/lib/prizes/rules';
 
 /**
  * @swagger
@@ -120,31 +121,14 @@ export async function POST(
       return NextResponse.json({ message: 'Only the hunt creator can reset this hunt' }, { status: 403 });
     }
 
-    await prisma.$transaction(async (prisma) => {
-      if (clearParticipants) {
-        await prisma.huntParticipation.deleteMany({
-          where: { huntId: huntId },
-        });
-      }
+    // Every web visitor shares the creator ID, so prize hunts also need the admin key.
+    if (!isAdminRequest(request) && (await prisma.prize.count({ where: { huntId } }))) {
+      return NextResponse.json({ message: 'Admin key required to reset a prize hunt' }, { status: 403 });
+    }
 
-      if (resetPins) {
-        await prisma.pin.updateMany({
-          where: { huntId: huntId },
-          data: {
-            collectedByUserId: null,
-            collectedAt: null,
-          },
-        });
-
-        await prisma.hunt.update({
-          where: { id: huntId },
-          data: {
-            isCompleted: false,
-            completedAt: null,
-            winnerId: null,
-          },
-        });
-      }
+    await prisma.$transaction(async (tx) => {
+      if (resetPins) await resetHuntProgress(tx, huntId);
+      if (clearParticipants) await tx.huntParticipation.deleteMany({ where: { huntId } });
     });
 
     let message = 'Hunt reset successfully';
@@ -158,6 +142,9 @@ export async function POST(
 
     return NextResponse.json({ message }, { status: 200 });
   } catch (error) {
+    if (error instanceof HttpError) {
+      return NextResponse.json(error.body, { status: error.status });
+    }
     console.error('Error resetting hunt:', error);
     return NextResponse.json({ message: 'Internal Server Error' }, { status: 500 });
   }

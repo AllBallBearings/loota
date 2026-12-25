@@ -1,7 +1,7 @@
-import { NextResponse } from 'next/server';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import { NextResponse, NextRequest } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import { isAdminRequest } from '@/lib/adminAuth';
+import { HttpError, parsePrizeConfig } from '@/lib/prizes/rules';
 
 /**
  * @swagger
@@ -253,13 +253,16 @@ export async function GET() {
  *                   type: string
  *                   example: Internal Server Error
  */
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
-    const { name, type, creatorId, creatorName, creatorPhone, creatorEmail, preferredContactMethod, pins, proximityRadiusFt } = await request.json();
+    const body = await request.json();
+    const { name, type, creatorId, creatorName, creatorPhone, creatorEmail, preferredContactMethod, pins, proximityRadiusFt } = body;
 
     if (!type || !creatorId || !pins || !Array.isArray(pins) || !creatorPhone || !creatorEmail) {
       return NextResponse.json({ message: 'Invalid request data. Phone and email are required.' }, { status: 400 });
     }
+
+    const config = parsePrizeConfig(body, pins, isAdminRequest(request));
 
     // Ensure the creator user exists. If not, create a user with the provided name.
     // In a real application, creatorId would come from an authenticated session.
@@ -269,14 +272,21 @@ export async function POST(request: Request) {
 
     const finalCreatorName = creatorName || "Anonymous Creator";
 
+    // Phone and email are unique per user. A host who has also played already owns
+    // theirs on the player record, so only copy free values; the hunt keeps its own.
+    const takenByOther = async (where: { phone: string } | { email: string }) =>
+      Boolean(await prisma.user.findFirst({ where: { ...where, id: { not: creatorId } }, select: { id: true } }));
+    const userPhone = (await takenByOther({ phone: creatorPhone })) ? undefined : creatorPhone;
+    const userEmail = (await takenByOther({ email: creatorEmail })) ? undefined : creatorEmail;
+
     if (!creatorUser) {
       console.log(`Creator user with ID ${creatorId} not found. Creating user: ${finalCreatorName}`);
       creatorUser = await prisma.user.create({
         data: {
           id: creatorId,
           name: finalCreatorName,
-          phone: creatorPhone,
-          email: creatorEmail,
+          phone: userPhone,
+          email: userEmail,
         },
       });
     } else {
@@ -285,11 +295,11 @@ export async function POST(request: Request) {
       if (creatorName && creatorUser.name !== finalCreatorName) {
         updateData.name = finalCreatorName;
       }
-      if (creatorPhone && creatorUser.phone !== creatorPhone) {
-        updateData.phone = creatorPhone;
+      if (userPhone && creatorUser.phone !== userPhone) {
+        updateData.phone = userPhone;
       }
-      if (creatorEmail && creatorUser.email !== creatorEmail) {
-        updateData.email = creatorEmail;
+      if (userEmail && creatorUser.email !== userEmail) {
+        updateData.email = userEmail;
       }
       
       if (Object.keys(updateData).length > 0) {
@@ -307,8 +317,13 @@ export async function POST(request: Request) {
       ? parsedProximityRadiusFt
       : null;
 
-    const newHunt = await prisma.hunt.create({
+    const newHunt = await prisma.$transaction(async (tx) => {
+      const hunt = await tx.hunt.create({
       data: {
+        mode: config.mode,
+        prizeTier: config.prizeTier,
+        maxParticipants: config.maxParticipants,
+        collectionLimits: { create: config.limits },
         name: name || null,
         type: type,
         proximityRadiusFt: type === 'proximity' ? proximityRadiusValue : null,
@@ -330,13 +345,31 @@ export async function POST(request: Request) {
             y: pin.y !== undefined ? parseFloat(pin.y) : null,
             objectType: pin.objectType || 'coin',
             order: index,
+            maxCollections: config.pinMax[index],
           })),
         },
       },
+      include: { pins: { select: { id: true, order: true } } },
+      });
+
+      if (config.prizes.length) {
+        const pinIds = new Map(hunt.pins.map((pin) => [pin.order, pin.id]));
+        await tx.prize.createMany({
+          data: config.prizes.map(({ pinIndex, ...prize }) => ({
+            ...prize,
+            huntId: hunt.id,
+            pinId: pinIndex === null ? null : pinIds.get(pinIndex),
+          })),
+        });
+      }
+      return hunt;
     });
 
     return NextResponse.json({ huntId: newHunt.id }, { status: 201 });
   } catch (error) {
+    if (error instanceof HttpError) {
+      return NextResponse.json(error.body, { status: error.status });
+    }
     console.error('Error creating hunt:', error);
     return NextResponse.json({ message: 'Internal Server Error' }, { status: 500 });
   }

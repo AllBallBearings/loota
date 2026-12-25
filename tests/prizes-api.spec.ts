@@ -1,0 +1,257 @@
+import { expect, test, type APIRequestContext } from '@playwright/test';
+import { randomUUID } from 'crypto';
+
+/**
+ * Writes real rows, so it only runs when PRIZE_E2E=1 and DATABASE_URL is local.
+ * Needs PRIZE_ENCRYPTION_KEY and API_KEY_SECRET in the environment.
+ */
+const localDb = /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL ?? '');
+test.skip(!process.env.PRIZE_E2E || !localDb, 'Set PRIZE_E2E=1 with a local DATABASE_URL');
+
+const key = () => ({ 'X-API-Key': process.env.API_KEY_SECRET ?? '' });
+
+async function player(request: APIRequestContext) {
+  const res = await request.post('/api/users/register', { data: { name: 'P', deviceId: randomUUID() } });
+  return (await res.json()).userId as string;
+}
+
+async function hunt(request: APIRequestContext, pins: object[], extra: object = {}) {
+  const creatorId = randomUUID();
+  const res = await request.post('/api/hunts', {
+    data: {
+      type: 'proximity',
+      creatorId,
+      creatorPhone: creatorId,
+      creatorEmail: `${creatorId}@example.test`,
+      pins,
+      ...extra,
+    },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+  const id = (await res.json()).huntId as string;
+  const data = await (await request.get(`/api/client/hunts/${id}`)).json();
+  return { id, creatorId, pinIds: data.pins.map((p: { id: string }) => p.id) as string[] };
+}
+
+const collect = (request: APIRequestContext, huntId: string, pinId: string, userId: string, extra: object = {}) =>
+  request.post(`/api/hunts/${huntId}/pins/${pinId}/collect`, {
+    headers: key(),
+    data: { collectedByUserId: userId, ...extra },
+  });
+
+test('multi-collect pin: three unique players, no repeats, no fourth', async ({ request }) => {
+  const h = await hunt(request, [{ distanceFt: 5, directionStr: 'N', maxCollections: 3 }]);
+  const players = await Promise.all([0, 1, 2, 3].map(() => player(request)));
+  expect((await collect(request, h.id, h.pinIds[0], players[0])).status()).toBe(200);
+  const repeat = await collect(request, h.id, h.pinIds[0], players[0]);
+  expect(repeat.status()).toBe(409);
+  expect((await repeat.json()).code).toBe('ALREADY_COLLECTED_BY_USER');
+  expect((await collect(request, h.id, h.pinIds[0], players[1])).status()).toBe(200);
+  const third = await (await collect(request, h.id, h.pinIds[0], players[2])).json();
+  expect(third).toMatchObject({ remainingOnPin: 0, huntCompleted: true, winnerId: players[0] });
+  const fourth = await collect(request, h.id, h.pinIds[0], players[3]);
+  expect((await fourth.json()).code).toBe('HUNT_OVER');
+});
+
+test('simultaneous collects never exceed capacity', async ({ request }) => {
+  const h = await hunt(request, [{ distanceFt: 5, directionStr: 'N', maxCollections: 2 }]);
+  const players = await Promise.all([0, 1, 2, 3, 4].map(() => player(request)));
+  const results = await Promise.all(players.map((p) => collect(request, h.id, h.pinIds[0], p)));
+  expect(results.map((r) => r.status()).sort()).toEqual([200, 200, 409, 409, 409]);
+});
+
+test('per-player cap applies to gift cards but not coins', async ({ request }) => {
+  const pin = (objectType: string) => ({ distanceFt: 5, directionStr: 'N', objectType });
+  const h = await hunt(request, [pin('giftCard'), pin('giftCard'), pin('coin'), pin('coin')], {
+    collectionLimits: [{ objectType: 'giftCard', maxPerPlayer: 1 }],
+  });
+  const p = await player(request);
+  expect((await collect(request, h.id, h.pinIds[0], p)).status()).toBe(200);
+  const second = await collect(request, h.id, h.pinIds[1], p);
+  expect((await second.json()).code).toBe('PLAYER_TYPE_LIMIT_REACHED');
+  expect((await collect(request, h.id, h.pinIds[2], p)).status()).toBe(200);
+  expect((await collect(request, h.id, h.pinIds[3], p)).status()).toBe(200);
+});
+
+test('host-supplied hunt stops at 50 players, including collect without join', async ({ request }) => {
+  const h = await hunt(request, [{ distanceFt: 5, directionStr: 'N', objectType: 'giftCard' }], {
+    prizeTier: 'HOST_SUPPLIED',
+    prizes: [{ pinIndex: 0, title: 'Card', payload: { code: 'CAP' } }],
+  });
+  const players = await Promise.all(Array.from({ length: 52 }, () => player(request)));
+  const joins = await Promise.all(
+    players.slice(0, 51).map((userId) =>
+      request.post(`/api/client/hunts/${h.id}/participants`, { data: { userId } })
+    )
+  );
+  expect(joins.filter((r) => r.status() === 201)).toHaveLength(50);
+  const late = await collect(request, h.id, h.pinIds[0], players[51]);
+  expect((await late.json()).code).toBe('HUNT_FULL');
+});
+
+test('gift card code is revealed only to its claimant', async ({ request }) => {
+  const h = await hunt(request, [{ distanceFt: 5, directionStr: 'N', objectType: 'giftCard' }], {
+    prizeTier: 'HOST_SUPPLIED',
+    prizes: [{ pinIndex: 0, title: 'Card', payload: { code: 'TOP-SECRET' } }],
+  });
+  const [winner, other] = [await player(request), await player(request)];
+  const tokenFor = async (userId: string) =>
+    (await (await request.post(`/api/client/hunts/${h.id}/participants`, { data: { userId } })).json()).playerToken;
+  const winnerToken = await tokenFor(winner);
+  const otherToken = await tokenFor(other);
+
+  const result = await (await collect(request, h.id, h.pinIds[0], winner)).json();
+  expect(result.claimedPrize.revealPayload.code).toBe('TOP-SECRET');
+
+  const publicView = await (await request.get(`/api/client/hunts/${h.id}?userId=${winner}`)).text();
+  expect(publicView).not.toContain('TOP-SECRET');
+  expect(publicView).not.toContain('encryptedPayload');
+
+  const reveal = (userId: string, token?: string) =>
+    request.get(`/api/prizes/${result.claimedPrize.id}/reveal?userId=${userId}`, {
+      headers: token ? { 'X-Player-Token': token } : {},
+    });
+  expect((await reveal(winner)).status()).toBe(403);
+  expect((await reveal(winner, otherToken)).status()).toBe(403);
+  expect((await reveal(other, otherToken)).status()).toBe(403);
+  expect((await (await reveal(winner, winnerToken)).json()).revealPayload.code).toBe('TOP-SECRET');
+
+  // Reset returns the card to the pool.
+  const reset = await request.post(`/api/client/hunts/${h.id}/reset`, {
+    headers: { 'X-Admin-Key': process.env.ADMIN_ACCESS_KEY ?? '' },
+    data: { userId: h.creatorId, resetPins: true, clearParticipants: false },
+  });
+  expect(reset.status()).toBe(200);
+  expect((await reveal(winner, winnerToken)).status()).toBe(403);
+});
+
+test('family hunt: 25 players, one card each, codes unlock at the end, coins decide the grand prize', async ({ request }) => {
+  const pin = (objectType: string) => ({ distanceFt: 5, directionStr: 'N', objectType });
+  const h = await hunt(request, [pin('giftCard'), pin('giftCard'), pin('coin'), pin('coin'), pin('coin'), pin('coin')], {
+    prizeTier: 'HOST_SUPPLIED',
+    collectionLimits: [{ objectType: 'giftCard', maxPerPlayer: 1 }],
+    prizes: [
+      { pinIndex: 0, title: 'Card A', payload: { code: 'CARD-A' } },
+      { pinIndex: 1, title: 'Card B', payload: { code: 'CARD-B' } },
+      { title: 'Most coins', payload: { code: 'GRAND' } },
+    ],
+  });
+  const players = await Promise.all(Array.from({ length: 25 }, () => player(request)));
+  const tokens: string[] = [];
+  for (const userId of players) {
+    const join = await request.post(`/api/client/hunts/${h.id}/participants`, { data: { userId } });
+    expect(join.status()).toBe(201);
+    tokens.push((await join.json()).playerToken);
+  }
+  const prizes = async (i: number) =>
+    (await (
+      await request.get(`/api/hunts/${h.id}/my-prizes?userId=${players[i]}`, {
+        headers: { 'X-Player-Token': tokens[i] },
+      })
+    ).json()) as { title: string; locked?: boolean; revealPayload?: { code: string } }[];
+
+  // Everyone goes for the first card at once.
+  const rush = await Promise.all(players.map((p) => collect(request, h.id, h.pinIds[0], p)));
+  const statuses = rush.map((r) => r.status());
+  expect(statuses.filter((s) => s === 200)).toHaveLength(1);
+  expect(statuses.filter((s) => s === 409)).toHaveLength(24);
+  const first = statuses.indexOf(200);
+  expect((await rush[first].json()).claimedPrize).toMatchObject({ locked: true });
+  expect((await prizes(first))[0].revealPayload).toBeUndefined();
+
+  const [second, coiner] = [(first + 1) % 25, (first + 2) % 25];
+  const extra = await collect(request, h.id, h.pinIds[1], players[first]);
+  expect((await extra.json()).code).toBe('PLAYER_TYPE_LIMIT_REACHED');
+  expect((await collect(request, h.id, h.pinIds[1], players[second])).status()).toBe(200);
+
+  // The card winner also takes the most coins, so the grand prize passes to the next player.
+  for (const i of [2, 3, 4]) expect((await collect(request, h.id, h.pinIds[i], players[first])).status()).toBe(200);
+  expect((await collect(request, h.id, h.pinIds[5], players[coiner])).status()).toBe(200);
+  // ^ last pin: the hunt completes on its own.
+  expect(await prizes(first)).toMatchObject([{ revealPayload: { code: 'CARD-A' } }]);
+  expect(await prizes(second)).toMatchObject([{ revealPayload: { code: 'CARD-B' } }]);
+  expect(await prizes(coiner)).toMatchObject([{ revealPayload: { code: 'GRAND' } }]);
+});
+
+test('host can end a hunt with loot left, only with the admin key', async ({ request }) => {
+  const pin = { distanceFt: 5, directionStr: 'N', objectType: 'giftCard' };
+  const h = await hunt(request, [pin, pin], {
+    prizeTier: 'HOST_SUPPLIED',
+    prizes: [{ pinIndex: 0, title: 'Card', payload: { code: 'EARLY' } }],
+  });
+  const winner = await player(request);
+  const result = await (await collect(request, h.id, h.pinIds[0], winner)).json();
+  expect(result.claimedPrize.locked).toBe(true);
+
+  const admin = process.env.ADMIN_ACCESS_KEY ? { 'X-Admin-Key': process.env.ADMIN_ACCESS_KEY } : undefined;
+  if (admin) {
+    expect((await request.post(`/api/hunts/${h.id}/end`)).status()).toBe(403);
+    expect((await request.delete(`/api/hunts/${h.id}`)).status()).toBe(403);
+    const reset = await request.post(`/api/client/hunts/${h.id}/reset`, {
+      data: { userId: h.creatorId, resetPins: true, clearParticipants: false },
+    });
+    expect(reset.status()).toBe(403);
+  }
+  expect((await request.post(`/api/hunts/${h.id}/end`, { headers: admin })).status()).toBe(200);
+  const reveal = await request.get(`/api/prizes/${result.claimedPrize.id}/reveal?userId=${winner}`, {
+    headers: { 'X-Player-Token': result.claimedPrize.revealToken },
+  });
+  expect((await reveal.json()).revealPayload.code).toBe('EARLY');
+  const late = await collect(request, h.id, h.pinIds[1], await player(request));
+  expect((await late.json()).code).toBe('HUNT_OVER');
+});
+
+test('a host who already played can still create a hunt with their own phone', async ({ request }) => {
+  const phone = String(Date.now()).slice(-10);
+  await request.post('/api/users/register', { data: { name: 'Me', phone, deviceId: randomUUID() } });
+  const res = await request.post('/api/hunts', {
+    data: {
+      type: 'proximity',
+      creatorId: randomUUID(),
+      creatorPhone: phone,
+      creatorEmail: `${phone}@example.test`,
+      pins: [{ distanceFt: 5, directionStr: 'N' }],
+    },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+});
+
+test('studio publishes a gift card hunt and the player sees the code on collect', async ({ page, request }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Proximity', exact: true }).click();
+  await page.getByRole('button', { name: 'Gift Card', exact: true }).click();
+  const radar = page.locator('.canvas__proximity-frame svg, .canvas__proximity-frame > *').first();
+  const box = (await radar.boundingBox())!;
+  await radar.click({ position: { x: box.width / 2, y: box.height / 2 - 30 } });
+
+  await page.locator('#hunt-name').fill('UI Prize Hunt');
+  await page.locator('#user-name').fill('Host');
+  await page.getByRole('button', { name: /Winner Contact/ }).click();
+  const contact = page.getByRole('button', { name: 'Custom' });
+  if (await contact.isVisible()) await contact.click();
+  const unique = Date.now().toString();
+  await page.locator('#creator-phone').fill(unique);
+  await page.locator('#creator-email').fill(`${unique}@example.test`);
+  await page.getByRole('button', { name: /Prizes & Limits/ }).click();
+  await page.locator('#prize-tier').selectOption('HOST_SUPPLIED');
+  await page.getByLabel('Pin 1 codes').fill('UI-CODE-42');
+
+  const created = page.waitForResponse((r) => r.url().endsWith('/api/hunts') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Drop Hunt Live' }).click();
+  expect((await created).status()).toBe(201);
+
+  // A pin placed straight ahead so the simulator can summon it without walking.
+  const h = await hunt(request, [{ distanceFt: 10, directionStr: 'N', x: 0, y: 10, objectType: 'giftCard' }], {
+    prizeTier: 'HOST_SUPPLIED',
+    prizes: [{ pinIndex: 0, title: '$10 Coffee Card', payload: { code: 'PLAYER-CODE-7' } }],
+  });
+  await page.goto(`/hunt/${h.id}/play?mode=simulator`);
+  await expect(page.getByTestId('ar-prize-tier')).toHaveText('Host-Supplied (Unverified)');
+  await page.getByTestId('ar-join-name').fill('Scout');
+  await page.getByTestId('ar-join-phone').fill(unique.slice(-10));
+  await page.getByTestId('ar-join-sim-btn').click();
+  await expect(page.getByTestId('ar-summon-button')).toBeVisible({ timeout: 10000 });
+  await page.keyboard.down('Space');
+  await expect(page.getByTestId('prize-code').first()).toHaveText('PLAYER-CODE-7', { timeout: 15000 });
+  await page.keyboard.up('Space');
+});
