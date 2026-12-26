@@ -2,6 +2,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { evaluateLocation, parseLocation, readIpGeo } from '@/lib/anti-spoof';
+import { isAwaitingStart } from '@/lib/huntStart';
 import { signPlayerToken } from '@/lib/prize-crypto';
 import { finalizeHuntIfExhausted } from '@/lib/prizes/completion';
 import { releasePrizeTo } from '@/lib/prizes/provider';
@@ -135,6 +136,9 @@ export async function POST(
         const hunt = await tx.hunt.findUniqueOrThrow({ where: { id: huntId } });
         if (hunt.mode === 'PRIVATE_RACE' && hunt.isCompleted) {
           throw new HttpError(409, 'This hunt is over', { code: 'HUNT_OVER' });
+        }
+        if (isAwaitingStart(hunt)) {
+          throw new HttpError(409, 'This hunt has not started yet', { code: 'HUNT_NOT_STARTED' });
         }
         const user = await tx.user.findUnique({ where: { id: userId } });
         if (!user) throw new HttpError(404, 'User not found');

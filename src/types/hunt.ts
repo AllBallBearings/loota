@@ -79,6 +79,13 @@ export interface HuntData {
     email?: string;
   };
   isCompleted?: boolean;
+  /** Waiting to start: `pins` is empty until then. */
+  awaitingStart?: boolean;
+  startsAt?: string | null;
+  /** Server-computed, so a wrong phone clock cannot skew the countdown. */
+  startsInMs?: number | null;
+  manualStart?: boolean;
+  pinCount?: number;
   completedAt?: string;
   winnerId?: string | null;
   prizeTier?: PrizeTier;
