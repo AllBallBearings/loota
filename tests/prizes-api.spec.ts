@@ -201,6 +201,19 @@ test('host can end a hunt with loot left, only with the admin key', async ({ req
   expect((await late.json()).code).toBe('HUNT_OVER');
 });
 
+test('only the admin key can remove a player through the website', async ({ request }) => {
+  const h = await hunt(request, [{ distanceFt: 5, directionStr: 'N' }]);
+  const userId = await player(request);
+  const url = `/api/client/hunts/${h.id}/participants`;
+  expect((await request.post(url, { data: { userId } })).status()).toBe(201);
+
+  const remove = (headers?: Record<string, string>) => request.delete(`${url}?userId=${userId}`, { headers });
+  expect((await remove()).status()).toBe(401);
+  expect((await remove({ 'X-Admin-Key': 'wrong' })).status()).toBe(401);
+  expect((await request.post(url, { data: { userId } })).status()).toBe(409);
+  expect((await remove({ 'X-Admin-Key': process.env.ADMIN_ACCESS_KEY ?? '' })).status()).toBe(200);
+});
+
 test('a host who already played can still create a hunt with their own phone', async ({ request }) => {
   const phone = String(Date.now()).slice(-10);
   await request.post('/api/users/register', { data: { name: 'Me', phone, deviceId: randomUUID() } });

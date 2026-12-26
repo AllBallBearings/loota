@@ -1,6 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { POST as join } from '@/app/api/hunts/[huntId]/participants/route';
 import { withServerApiKey } from '@/lib/internalProxy';
+import { isAdminRequest } from '@/lib/adminAuth';
 
 export async function POST(request: NextRequest, context: { params: Promise<{ huntId: string }> }) {
   return join(withServerApiKey(request, await request.text()), context);
@@ -10,6 +11,11 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ huntId: string }> }
 ) {
+  // User IDs are public: removing a player and rejoining as them would hand over their player token.
+  if (!isAdminRequest(request)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
   try {
     const { huntId } = await params;
     const userId = request.nextUrl.searchParams.get('userId');

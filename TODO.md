@@ -19,6 +19,7 @@ Read this before continuing Phase 1 work. Spec: `docs/phase-1-prizes-and-collect
 - Winner is most coins (all loot if no coin pins), then who got there first. The grand prize skips players at the gift card limit. The studio defaults that limit to 1 when a prize tier is chosen.
 - Completion releases held (`PENDING_REVIEW`) Host-Supplied prizes.
 - Reset and delete need the admin key when the hunt has prizes.
+- Removing a player through the website needs the admin key (otherwise anyone could rejoin as them and get their token). Joining under an ID that never joined is still possible until there is sign-in.
 
 Weekend run:
 
