@@ -78,6 +78,8 @@ npx prisma studio   # Open database browser
 - `/api/hunts/[huntId]/pins/[pinId]/collect`: Pin collection
 - `/api/users`: User management and registration
 - `/api/universal-link`: iOS universal link handling
+- `/api/hunts/[huntId]/location`: Player location heartbeat (anti-spoofing)
+- `/api/hunts/[huntId]/my-prizes`, `/api/prizes/[prizeId]/reveal`: Claimed gift card reveal (needs `X-Player-Token`)
 
 ## Environment Variables
 
@@ -87,6 +89,8 @@ Required environment variables:
 - `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`: Google Maps API key
 - `API_KEY_SECRET`: API authentication secret
 - `NEXT_PUBLIC_API_KEY_SECRET`: Public API key for client-side requests
+- `PRIZE_ENCRYPTION_KEY`: 32 bytes (base64 or hex), server-only; encrypts gift card codes and signs player reveal tokens (`openssl rand -base64 32`)
+- `ADMIN_ACCESS_KEY`: gates `/admin`; also required to create Verified or Global hunts in production
 
 ## Development Notes
 
@@ -113,6 +117,7 @@ The issue is typically caused by a missing or outdated Prisma client. The server
 
 ## Testing Requirements
 
+- **Current prize/collection status, gaps and local database test steps**: see "Phase 1 Handoff" in `TODO.md`. Never test or migrate against the remote `DATABASE_URL`
 - **Write tests for all new features** unless explicitly told not to
 - **Run tests before committing** to ensure code quality and functionality
 - Tests should cover both happy path and edge cases for new functionality

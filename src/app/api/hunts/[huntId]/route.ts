@@ -1,7 +1,26 @@
+import { isAdminRequest } from '@/lib/adminAuth';
 import { NextResponse, NextRequest } from 'next/server';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
 
-const prisma = new PrismaClient();
+type PrizeRow = {
+  pinId: string | null;
+  title: string;
+  brand: string | null;
+  verificationLevel: string;
+  status: string;
+};
+
+function summarizePrizes(rows: PrizeRow[]) {
+  const groups = new Map<string, Omit<PrizeRow, 'status'> & { totalCount: number; availableCount: number }>();
+  for (const { status, ...row } of rows) {
+    const key = JSON.stringify(row);
+    const group = groups.get(key) ?? { ...row, totalCount: 0, availableCount: 0 };
+    group.totalCount += 1;
+    if (status === 'AVAILABLE') group.availableCount += 1;
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
 
 /**
  * @swagger
@@ -181,6 +200,14 @@ export async function GET(
         creatorPhone: true,
         creatorEmail: true,
         preferredContactMethod: true,
+        mode: true,
+        prizeTier: true,
+        maxParticipants: true,
+        collectionLimits: { select: { objectType: true, maxPerPlayer: true } },
+        // Explicit select: encryptedPayload must never leave the server here.
+        prizes: {
+          select: { pinId: true, title: true, brand: true, verificationLevel: true, status: true },
+        },
         pins: {
           select: {
             id: true,
@@ -196,6 +223,12 @@ export async function GET(
             collectedByUserId: true,
             collectedAt: true,
             createdAt: true,
+            maxCollections: true,
+            collectedCount: true,
+            collections: {
+              select: { userId: true, collectedAt: true, user: { select: { name: true } } },
+              orderBy: { collectedAt: 'asc' },
+            },
             collectedByUser: {
               select: {
                 id: true,
@@ -258,7 +291,15 @@ export async function GET(
         x: pin.x ? Number(pin.x) : undefined,
         y: pin.y ? Number(pin.y) : undefined,
         objectType: pin.objectType || 'coin',
+        isExhausted: pin.maxCollections !== null && pin.collectedCount >= pin.maxCollections,
+        collectedByCurrentUser: pin.collections.some((c) => c.userId === requesterId),
+        collections: pin.collections.map((c) => ({
+          userId: c.userId,
+          name: c.user.name,
+          collectedAt: c.collectedAt,
+        })),
       })),
+      prizes: summarizePrizes(hunt.prizes),
       winnerContact: undefined as { name?: string; phone?: string; email?: string } | undefined,
       creatorContact: undefined as { name?: string; preferred?: string; phone?: string; email?: string } | undefined,
     };
@@ -381,6 +422,10 @@ export async function DELETE(
 
     if (!existingHunt) {
       return NextResponse.json({ message: 'Hunt not found' }, { status: 404 });
+    }
+
+    if (!isAdminRequest(request) && (await prisma.prize.count({ where: { huntId } }))) {
+      return NextResponse.json({ message: 'Admin key required to delete a prize hunt' }, { status: 403 });
     }
 
     await prisma.hunt.delete({

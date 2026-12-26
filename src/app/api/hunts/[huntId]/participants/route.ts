@@ -1,7 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import { prisma } from '@/lib/prisma';
+import { parseLocation, readIpGeo } from '@/lib/anti-spoof';
+import { signPlayerToken } from '@/lib/prize-crypto';
 
 /**
  * @swagger
@@ -101,7 +101,8 @@ export async function POST(
   }
 
   const { huntId } = await params;
-  const { userId, participantPhone } = await request.json();
+  const body = await request.json();
+  const { userId, participantPhone } = body;
 
   console.log('Participant join request:', {
     huntId,
@@ -149,13 +150,44 @@ export async function POST(
       return NextResponse.json({ error: 'User is already participating in this hunt' }, { status: 409 });
     }
 
-    const newParticipation = await prisma.huntParticipation.create({
-      data: {
-        userId: userId,
-        huntId: huntId,
-        participantPhone: participantPhone,
-      },
+    const location = parseLocation(body);
+    const ip = readIpGeo(request.headers);
+    // Lock the hunt row so concurrent joins cannot overshoot the cap.
+    const newParticipation = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Hunt" WHERE "id" = ${huntId}::uuid FOR UPDATE`;
+      if (
+        huntExists.maxParticipants !== null &&
+        (await tx.huntParticipation.count({ where: { huntId } })) >= huntExists.maxParticipants
+      ) {
+        return null;
+      }
+      const created = await tx.huntParticipation.create({
+        data: { userId, huntId, participantPhone },
+      });
+      if (location) {
+        await tx.playerLocationLog.create({
+          data: {
+            userId,
+            huntId,
+            eventType: 'JOIN',
+            lat: location.lat,
+            lng: location.lng,
+            accuracyMeters: location.accuracyMeters,
+            ipLat: ip.lat,
+            ipLng: ip.lng,
+            ipCountry: ip.country,
+          },
+        });
+      }
+      return created;
     });
+
+    if (!newParticipation) {
+      return NextResponse.json(
+        { error: 'This hunt is full', code: 'HUNT_FULL', maxParticipants: huntExists.maxParticipants },
+        { status: 409 }
+      );
+    }
 
     console.log('User successfully joined hunt:', { 
       userId, 
@@ -164,7 +196,15 @@ export async function POST(
       timestamp: new Date().toISOString() 
     });
 
-    return NextResponse.json({ message: 'User successfully joined the hunt', participationId: newParticipation.id }, { status: 201 });
+    return NextResponse.json(
+      {
+        message: 'User successfully joined the hunt',
+        participationId: newParticipation.id,
+        // Issued only on first join: proves identity when revealing prizes later.
+        playerToken: signPlayerToken('hunt', huntId, userId),
+      },
+      { status: 201 }
+    );
   } catch (error) {
     console.error('Error adding user to hunt:', error);
     return NextResponse.json({ error: 'Failed to add user to hunt' }, { status: 500 });
@@ -273,6 +313,11 @@ export async function DELETE(
 
     if (!existingParticipation) {
       return NextResponse.json({ error: 'Hunt participation not found' }, { status: 404 });
+    }
+
+    const claimed = await prisma.prize.count({ where: { huntId, claimedByUserId: userId } });
+    if (claimed) {
+      return NextResponse.json({ error: 'Players who have claimed a prize cannot leave the hunt' }, { status: 409 });
     }
 
     await prisma.huntParticipation.delete({

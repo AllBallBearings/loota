@@ -21,3 +21,9 @@ export function verifyAdminAccess(request: NextRequest): {
     protectedMode: true,
   };
 }
+
+/** For privileged actions: an unset key never grants access in production. */
+export function isAdminRequest(request: NextRequest): boolean {
+  const admin = verifyAdminAccess(request);
+  return admin.authorized && (admin.protectedMode || process.env.NODE_ENV !== 'production');
+}

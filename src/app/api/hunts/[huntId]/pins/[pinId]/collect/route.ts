@@ -1,7 +1,11 @@
 import { NextResponse, NextRequest } from 'next/server';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import { Prisma } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
+import { evaluateLocation, parseLocation, readIpGeo } from '@/lib/anti-spoof';
+import { signPlayerToken } from '@/lib/prize-crypto';
+import { finalizeHuntIfExhausted } from '@/lib/prizes/completion';
+import { releasePrizeTo } from '@/lib/prizes/provider';
+import { HttpError } from '@/lib/prizes/rules';
 
 /**
  * @swagger
@@ -37,6 +41,12 @@ const prisma = new PrismaClient();
  *                 type: string
  *                 format: uuid
  *                 description: The ID of the user who collected the pin.
+ *               lat:
+ *                 type: number
+ *               lng:
+ *                 type: number
+ *               accuracyMeters:
+ *                 type: number
  *     responses:
  *       200:
  *         description: Pin successfully marked as collected.
@@ -97,152 +107,241 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ huntId: string; pinId: string }> }
 ) {
-  // API Key validation
-  const apiKey = request.headers.get('X-API-Key');
-  if (apiKey !== process.env.API_KEY_SECRET) {
-    console.error('Unauthorized pin collection attempt:', {
-      providedKey: apiKey ? `${apiKey.substring(0, 10)}...` : 'none',
-      timestamp: new Date().toISOString()
-    });
+  if (request.headers.get('X-API-Key') !== process.env.API_KEY_SECRET) {
+    console.error('Unauthorized pin collection attempt:', { timestamp: new Date().toISOString() });
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   const { huntId, pinId } = await params;
-  const { collectedByUserId } = await request.json();
-
-  console.log('Pin collection request:', {
-    huntId,
-    pinId,
-    collectedByUserId,
-    timestamp: new Date().toISOString()
-  });
-
-  if (!collectedByUserId) {
+  const body = await request.json().catch(() => null);
+  const userId: unknown = body?.collectedByUserId;
+  if (typeof userId !== 'string' || !userId) {
     return NextResponse.json({ error: 'collectedByUserId is required' }, { status: 400 });
   }
+  const location = parseLocation(body);
+  const ip = readIpGeo(request.headers);
 
   try {
-    // Verify hunt, pin, and user existence
-    const huntExists = await prisma.hunt.findUnique({ where: { id: huntId } });
-    if (!huntExists) {
-      console.error('Hunt not found for pin collection:', { huntId, timestamp: new Date().toISOString() });
-      return NextResponse.json({ error: 'Hunt not found' }, { status: 404 });
-    }
+    const outcome = await prisma.$transaction(
+      async (tx) => {
+        const found = await tx.hunt.findUnique({ where: { id: huntId }, select: { mode: true } });
+        if (!found) throw new HttpError(404, 'Hunt not found');
 
-    const userExists = await prisma.user.findUnique({ where: { id: collectedByUserId } });
-    if (!userExists) {
-      console.error('User not found for pin collection:', { collectedByUserId, timestamp: new Date().toISOString() });
-      return NextResponse.json({ error: 'User not found' }, { status: 404 });
-    }
-
-    const pin = await prisma.pin.findFirst({
-      where: { id: pinId, huntId: huntId },
-    });
-
-    if (!pin) {
-      console.error('Pin not found in hunt:', { pinId, huntId, timestamp: new Date().toISOString() });
-      return NextResponse.json({ error: 'Pin not found in this hunt' }, { status: 404 });
-    }
-
-    const now = new Date();
-
-    // Atomic conditional update prevents race-condition double collection
-    const updateResult = await prisma.pin.updateMany({
-      where: {
-        id: pinId,
-        huntId: huntId,
-        collectedByUserId: null,
-      },
-      data: {
-        collectedByUserId: collectedByUserId,
-        collectedAt: now,
-      },
-    });
-
-    if (updateResult.count === 0) {
-      console.log('Pin already collected:', {
-        pinId,
-        huntId,
-        collectedBy: pin.collectedByUserId,
-        newCollector: collectedByUserId,
-        timestamp: now.toISOString(),
-      });
-      return NextResponse.json({ error: 'Pin already collected' }, { status: 409 });
-    }
-
-    // Check if all pins in this hunt are now collected; if so, auto-complete the hunt
-    const allPins = await prisma.pin.findMany({
-      where: { huntId },
-      select: {
-        id: true,
-        collectedByUserId: true,
-        collectedAt: true,
-      },
-    });
-
-    const remainingPins = allPins.filter((p) => !p.collectedByUserId).length;
-    let huntCompleted = huntExists.isCompleted;
-    let winnerId: string | null = huntExists.winnerId;
-
-    if (remainingPins === 0 && allPins.length > 0 && !huntExists.isCompleted) {
-      // Winner = player with the most pins collected; tie-break by earliest final pin timestamp
-      const tally = new Map<string, { count: number; lastCollectedAt: number }>();
-      for (const p of allPins) {
-        if (!p.collectedByUserId) continue;
-        const ts = p.collectedAt ? p.collectedAt.getTime() : now.getTime();
-        const current = tally.get(p.collectedByUserId);
-        if (!current) {
-          tally.set(p.collectedByUserId, { count: 1, lastCollectedAt: ts });
-        } else {
-          current.count += 1;
-          if (ts > current.lastCollectedAt) current.lastCollectedAt = ts;
+        // Serialise collects per hunt (private) or per player (global) so capacity,
+        // player limits and completion cannot race.
+        if (found.mode === 'PRIVATE_RACE') {
+          await tx.$queryRaw`SELECT "id" FROM "Hunt" WHERE "id" = ${huntId}::uuid FOR UPDATE`;
         }
-      }
+        const hunt = await tx.hunt.findUniqueOrThrow({ where: { id: huntId } });
+        if (hunt.mode === 'PRIVATE_RACE' && hunt.isCompleted) {
+          throw new HttpError(409, 'This hunt is over', { code: 'HUNT_OVER' });
+        }
+        const user = await tx.user.findUnique({ where: { id: userId } });
+        if (!user) throw new HttpError(404, 'User not found');
+        const pin = await tx.pin.findFirst({
+          where: { id: pinId, huntId },
+          include: { prizes: { select: { id: true, verificationLevel: true } } },
+        });
+        if (!pin) throw new HttpError(404, 'Pin not found in this hunt');
 
-      const ranked = Array.from(tally.entries()).sort((a, b) => {
-        if (b[1].count !== a[1].count) return b[1].count - a[1].count;
-        return a[1].lastCollectedAt - b[1].lastCollectedAt;
-      });
+        const pinVerified = pin.prizes.some((p) => p.verificationLevel !== 'UNVERIFIED');
+        if (pinVerified && hunt.creatorId === userId) {
+          throw new HttpError(403, 'Hosts cannot claim their own verified prizes', {
+            code: 'CREATOR_CANNOT_CLAIM_VERIFIED',
+          });
+        }
 
-      const computedWinnerId = ranked[0]?.[0] ?? collectedByUserId;
+        // Collecting implies joining, so the participant cap cannot be skipped.
+        const participation = await tx.huntParticipation.findUnique({
+          where: { userId_huntId: { userId, huntId } },
+        });
+        if (!participation) {
+          if (
+            hunt.maxParticipants !== null &&
+            (await tx.huntParticipation.count({ where: { huntId } })) >= hunt.maxParticipants
+          ) {
+            throw new HttpError(409, 'This hunt is full', {
+              code: 'HUNT_FULL',
+              maxParticipants: hunt.maxParticipants,
+            });
+          }
+          await tx.huntParticipation.create({ data: { userId, huntId } });
+        }
+        if (hunt.mode !== 'PRIVATE_RACE') {
+          await tx.$queryRaw`SELECT "id" FROM "HuntParticipation" WHERE "userId" = ${userId}::uuid AND "huntId" = ${huntId}::uuid FOR UPDATE`;
+        }
 
-      const huntUpdate = await prisma.hunt.updateMany({
-        where: { id: huntId, isCompleted: false },
-        data: {
-          isCompleted: true,
-          completedAt: now,
-          winnerId: computedWinnerId,
-        },
-      });
+        if (await tx.pinCollection.findUnique({ where: { pinId_userId: { pinId, userId } } })) {
+          throw new HttpError(409, 'You already collected this pin', { code: 'ALREADY_COLLECTED_BY_USER' });
+        }
 
-      if (huntUpdate.count > 0) {
-        huntCompleted = true;
-        winnerId = computedWinnerId;
-      }
+        const limits = await tx.huntCollectionLimit.findMany({
+          where: { huntId, objectType: { in: [pin.objectType, '*'] } },
+        });
+        for (const limit of limits) {
+          if (limit.maxPerPlayer === null) continue;
+          const held = await tx.pinCollection.count({
+            where: { huntId, userId, ...(limit.objectType === '*' ? {} : { pin: { objectType: limit.objectType } }) },
+          });
+          if (held >= limit.maxPerPlayer) {
+            throw new HttpError(409, 'You have reached your limit for this loot', {
+              code: 'PLAYER_TYPE_LIMIT_REACHED',
+              objectType: limit.objectType,
+              maxPerPlayer: limit.maxPerPlayer,
+            });
+          }
+        }
+
+        const now = new Date();
+        const hardReasons: string[] = [];
+        let evaluation: ReturnType<typeof evaluateLocation> | null = null;
+        const pinPoint = pin.lat !== null && pin.lng !== null ? { lat: Number(pin.lat), lng: Number(pin.lng) } : null;
+        if (location) {
+          const history = await tx.playerLocationLog.findMany({
+            where: { userId, huntId },
+            orderBy: { recordedAt: 'desc' },
+            take: 3,
+          });
+          evaluation = evaluateLocation({
+            sample: location,
+            pin: pinPoint,
+            history: history.map((h) => ({
+              lat: Number(h.lat),
+              lng: Number(h.lng),
+              accuracyMeters: h.accuracyMeters,
+              recordedAt: h.recordedAt,
+            })),
+            ip,
+            now,
+          });
+          if (evaluation.reject) {
+            throw new HttpError(422, evaluation.reject.message, { code: evaluation.reject.code });
+          }
+          hardReasons.push(...evaluation.hardReasons);
+        } else if (pinPoint && pin.prizes.length) {
+          hardReasons.push('missing_location');
+        }
+
+        if (pin.maxCollections === null) {
+          await tx.pin.update({ where: { id: pinId }, data: { collectedCount: { increment: 1 } } });
+        } else {
+          const claimed = await tx.pin.updateMany({
+            where: { id: pinId, collectedCount: { lt: pin.maxCollections } },
+            data: { collectedCount: { increment: 1 } },
+          });
+          if (!claimed.count) throw new HttpError(409, 'Pin already collected', { code: 'PIN_EXHAUSTED' });
+        }
+        // Legacy single-claim fields hold the first collector.
+        await tx.pin.updateMany({
+          where: { id: pinId, collectedByUserId: null },
+          data: { collectedByUserId: userId, collectedAt: now },
+        });
+
+        const collection = await tx.pinCollection.create({
+          data: {
+            pinId,
+            huntId,
+            userId,
+            collectedAt: now,
+            lat: location?.lat,
+            lng: location?.lng,
+            accuracyMeters: location?.accuracyMeters,
+            distanceToPinFt: evaluation?.distanceToPinFt,
+            computedSpeedMph: evaluation?.speedMph,
+            ipCountry: ip.country,
+            ipDistanceMiles: evaluation?.ipDistanceMiles,
+            flaggedReason: hardReasons.join(',') || null,
+          },
+        });
+        if (location) {
+          await tx.playerLocationLog.create({
+            data: {
+              userId,
+              huntId,
+              eventType: 'COLLECT',
+              lat: location.lat,
+              lng: location.lng,
+              accuracyMeters: location.accuracyMeters,
+              ipLat: ip.lat,
+              ipLng: ip.lng,
+              ipCountry: ip.country,
+              recordedAt: now,
+            },
+          });
+        }
+
+        let prize = null;
+        for (let attempt = 0; attempt < 5 && !prize; attempt++) {
+          const candidate = await tx.prize.findFirst({
+            where: {
+              pinId,
+              status: 'AVAILABLE',
+              claimedByUserId: null,
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
+            orderBy: { createdAt: 'asc' },
+          });
+          if (!candidate) break;
+          // A missing location always holds the prize; other signals only hold real-money prizes.
+          const held =
+            hardReasons.includes('missing_location') ||
+            (hardReasons.length > 0 &&
+              (candidate.verificationLevel !== 'UNVERIFIED' || hunt.mode === 'GLOBAL_PERSISTENT'));
+          const updated = await tx.prize.updateMany({
+            where: { id: candidate.id, status: 'AVAILABLE', claimedByUserId: null },
+            data: {
+              claimedByUserId: userId,
+              pinCollectionId: collection.id,
+              claimedAt: now,
+              status: held ? 'PENDING_REVIEW' : 'FULFILLED',
+              fulfilledAt: held ? null : now,
+              reviewNote: held ? hardReasons.join(',') : null,
+            },
+          });
+          if (updated.count) prize = await tx.prize.findUniqueOrThrow({ where: { id: candidate.id } });
+        }
+
+        const completion = await finalizeHuntIfExhausted(tx, hunt, now);
+        const after = await tx.pin.findUniqueOrThrow({
+          where: { id: pinId },
+          select: { collectedCount: true, maxCollections: true },
+        });
+        return { user, prize, completion, pin: after };
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
+
+    const { user, prize, completion, pin } = outcome;
+    let claimedPrize = null;
+    if (prize) {
+      claimedPrize = {
+        ...(await releasePrizeTo(prize, user)),
+        revealToken: signPlayerToken('prize', prize.id, user.id),
+      };
     }
-
-    console.log('Pin collected successfully:', {
-      pinId,
-      huntId,
-      collectedByUserId,
-      collectedAt: now,
-      remainingPins,
-      huntCompleted,
-      winnerId,
-      timestamp: now.toISOString(),
-    });
 
     return NextResponse.json(
       {
         message: 'Pin collected successfully',
         pinId,
-        remainingPins,
-        huntCompleted,
-        winnerId,
+        collectedCount: pin.collectedCount,
+        maxCollections: pin.maxCollections,
+        remainingOnPin: pin.maxCollections === null ? null : pin.maxCollections - pin.collectedCount,
+        ...completion,
+        claimedPrize,
       },
       { status: 200 }
     );
   } catch (error) {
+    if (error instanceof HttpError) {
+      return NextResponse.json(error.body, { status: error.status });
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      return NextResponse.json(
+        { error: 'You already collected this pin', code: 'ALREADY_COLLECTED_BY_USER' },
+        { status: 409 }
+      );
+    }
     console.error('Error collecting pin:', error);
     return NextResponse.json({ error: 'Failed to collect pin' }, { status: 500 });
   }

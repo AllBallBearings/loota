@@ -1,5 +1,6 @@
 'use client';
 
+import { isPinExhausted, pinCollectors, PRIZE_TIER_LABELS, withPinsHidden } from '@/lib/loot';
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
@@ -33,7 +34,8 @@ export default function HuntViewerPage() {
   const [podiumOpen, setPodiumOpen] = useState(true);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [idCopied, setIdCopied] = useState(false);
-  const [confirmAction, setConfirmAction] = useState<'resetLoot' | 'clearLooters' | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'resetLoot' | 'clearLooters' | 'endHunt' | null>(null);
+  const [adminKey, setAdminKey] = useState('');
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
@@ -63,7 +65,8 @@ export default function HuntViewerPage() {
         throw new Error(errorData.message || 'Failed to fetch hunt');
       }
       const data: HuntData = await response.json();
-      setHunt(data);
+      // Only fully exhausted pins read as claimed on the map and loot list.
+      setHunt(withPinsHidden(data, new Set(data.pins.filter(isPinExhausted).map((p) => p.id)), 'taken'));
       setError(null);
     } catch (err) {
       console.error('Error fetching hunt:', err);
@@ -98,11 +101,12 @@ export default function HuntViewerPage() {
     if (!hunt || !confirmAction) return;
 
     const isResetLoot = confirmAction === 'resetLoot';
+    const isEnd = confirmAction === 'endHunt';
     setResetting(true);
     try {
-      const response = await fetch(`/api/client/hunts/${huntId}/reset`, {
+      const response = await fetch(isEnd ? `/api/hunts/${huntId}/end` : `/api/client/hunts/${huntId}/reset`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey },
         body: JSON.stringify({
           userId: currentUserId,
           resetPins: isResetLoot,
@@ -112,13 +116,15 @@ export default function HuntViewerPage() {
 
       if (!response.ok) {
         const errorData = await response.json();
-        throw new Error(errorData.message || 'Failed to update hunt');
+        throw new Error(errorData.message || errorData.error || 'Failed to update hunt');
       }
 
       await fetchHunt();
       setConfirmAction(null);
       pushToast(
-        isResetLoot
+        isEnd
+          ? 'Hunt ended. Winners can now see their codes.'
+          : isResetLoot
           ? 'All loot stashes have been reset to uncollected!'
           : 'All participants have been cleared from this hunt.',
         'ok'
@@ -200,16 +206,13 @@ export default function HuntViewerPage() {
   const hasUserJoined = hunt.participants.some((p) => p.user.id === currentUserId);
   const allLootCollected = hunt.pins.length > 0 && hunt.pins.every((pin) => pin.collectedByUserId);
 
-  const collectors = hunt.pins
-    .filter((pin) => pin.collectedByUserId && pin.collectedByUser)
-    .reduce((acc, pin) => {
-      const userId = pin.collectedByUserId!;
-      if (!acc[userId]) {
-        acc[userId] = { user: pin.collectedByUser!, pins: [] };
-      }
-      acc[userId].pins.push(pin);
-      return acc;
-    }, {} as Record<string, { user: { id: string; name: string }; pins: PinData[] }>);
+  const collectors = hunt.pins.reduce((acc, pin) => {
+    for (const c of pinCollectors(pin)) {
+      acc[c.userId] ??= { user: { id: c.userId, name: c.name }, pins: [] };
+      acc[c.userId].pins.push({ ...pin, collectedAt: c.collectedAt });
+    }
+    return acc;
+  }, {} as Record<string, { user: { id: string; name: string }; pins: PinData[] }>);
 
   const proximityPins = hunt.pins.filter(
     (p): p is Required<Pick<PinData, 'id' | 'distanceFt' | 'directionStr' | 'x' | 'y'>> =>
@@ -291,6 +294,9 @@ export default function HuntViewerPage() {
               <span className={`badge ${isProximity ? 'badge--sky' : 'badge--gold'}`}>
                 {isProximity ? <Icons.Proximity size={12} /> : <Icons.Map size={12} />}
                 {isProximity ? `Proximity ${hunt.proximityRadiusFt ?? 100}ft` : 'GPS Map'}
+              </span>
+              <span className={`badge ${hunt.prizeTier === 'VERIFIED' ? 'badge--meadow' : 'badge--gold'}`} data-testid="hunt-prize-tier">
+                {PRIZE_TIER_LABELS[hunt.prizeTier ?? 'FOR_FUN']}
               </span>
             </div>
 
@@ -762,6 +768,27 @@ export default function HuntViewerPage() {
                       Run another round with the same drop locations, or clear the roster for a brand new crew.
                     </p>
 
+                    <input
+                      type="password"
+                      className="input"
+                      aria-label="Admin key"
+                      placeholder="Admin key (needed for prize hunts)"
+                      value={adminKey}
+                      onChange={(e) => setAdminKey(e.target.value)}
+                    />
+
+                    {!hunt.isCompleted && (
+                      <button
+                        type="button"
+                        className="btn btn--gold btn--block"
+                        onClick={() => setConfirmAction('endHunt')}
+                        disabled={resetting}
+                      >
+                        <Icons.Trophy size={16} />
+                        End Hunt &amp; Release Prizes
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       className="btn btn--gold btn--block"
@@ -796,14 +823,20 @@ export default function HuntViewerPage() {
       {/* Tactile In-App Confirmation Modal (replaces window.confirm) */}
       <ConfirmModal
         open={confirmAction !== null}
-        title={confirmAction === 'resetLoot' ? 'Reset all loot?' : 'Clear all looters?'}
+        title={
+          confirmAction === 'endHunt' ? 'End the hunt now?' : confirmAction === 'resetLoot' ? 'Reset all loot?' : 'Clear all looters?'
+        }
         description={
-          confirmAction === 'resetLoot'
+          confirmAction === 'endHunt'
+            ? 'Nobody can win more after this. Codes unlock for the winners.'
+            : confirmAction === 'resetLoot'
             ? 'Every stash in this hunt will become claimable again.'
             : 'All joined players will be removed from this hunt roster.'
         }
         bullets={
-          confirmAction === 'resetLoot'
+          confirmAction === 'endHunt'
+            ? ['Awards the grand prize to the top coin collector', 'Winners see their codes on their own phone']
+            : confirmAction === 'resetLoot'
             ? [
                 'Resets all collected pins back to Open',
                 'Keeps all current participants in the hunt',
@@ -815,7 +848,9 @@ export default function HuntViewerPage() {
                 'Players can rejoin anytime with the link or QR code',
               ]
         }
-        confirmLabel={confirmAction === 'resetLoot' ? 'Reset Loot' : 'Clear Looters'}
+        confirmLabel={
+          confirmAction === 'endHunt' ? 'End Hunt' : confirmAction === 'resetLoot' ? 'Reset Loot' : 'Clear Looters'
+        }
         danger={confirmAction === 'clearLooters'}
         busy={resetting}
         onConfirm={executeHostAction}

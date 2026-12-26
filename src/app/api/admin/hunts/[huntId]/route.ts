@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { verifyAdminAccess } from '@/lib/adminAuth';
+import { resetHuntProgress } from '@/lib/prizes/reset';
+import { HttpError } from '@/lib/prizes/rules';
 
 /**
  * Platform owner override actions for a specific hunt:
@@ -41,17 +43,7 @@ export async function POST(
         await tx.huntParticipation.deleteMany({ where: { huntId } });
       }
 
-      if (resetPins) {
-        await tx.pin.updateMany({
-          where: { huntId },
-          data: { collectedByUserId: null, collectedAt: null },
-        });
-
-        await tx.hunt.update({
-          where: { id: huntId },
-          data: { isCompleted: false, completedAt: null, winnerId: null },
-        });
-      }
+      if (resetPins) await resetHuntProgress(tx, huntId);
     });
 
     const actionLabel =
@@ -63,6 +55,9 @@ export async function POST(
 
     return NextResponse.json({ message: actionLabel }, { status: 200 });
   } catch (error) {
+    if (error instanceof HttpError) {
+      return NextResponse.json(error.body, { status: error.status });
+    }
     console.error('Error performing admin hunt reset:', error);
     return NextResponse.json({ message: 'Failed to update hunt' }, { status: 500 });
   }

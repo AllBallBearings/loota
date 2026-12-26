@@ -8,6 +8,14 @@ import { TopBar } from '../components/AppShell';
 import { LootToken3D } from '../components/LootToken3D';
 import { QRCodeSvg } from '../components/QRCodeSvg';
 import { ToastStack, ToastItem } from '../components/ToastStack';
+import {
+  PrizeSetup,
+  buildPrizeRequest,
+  EMPTY_PIN_DRAFT,
+  EMPTY_PRIZE_DRAFT,
+  type PinPrizeDraft,
+  type PrizeDraft,
+} from '../components/PrizeSetup';
 
 const PROXIMITY_RADIUS_OPTIONS = [
   { ft: 10, label: 'Tight', sub: 'Room / Patio' },
@@ -26,7 +34,7 @@ const CONFETTI_PIECES = [
   { left: '91%', color: '#18A957', delay: '0.25s' },
 ];
 
-type AccordionKey = 'mode' | 'details' | 'contact';
+type AccordionKey = 'mode' | 'details' | 'contact' | 'prizes';
 
 export default function HuntCreatorStudio() {
   const [currentHuntType, setCurrentHuntType] = useState<'geolocation' | 'proximity'>('geolocation');
@@ -54,6 +62,13 @@ export default function HuntCreatorStudio() {
     mode: true,
     details: true,
     contact: false,
+    prizes: false,
+  });
+
+  const [prizeDraft, setPrizeDraft] = useState<PrizeDraft>(EMPTY_PRIZE_DRAFT);
+  const [pinDrafts, setPinDrafts] = useState<Record<'geolocation' | 'proximity', PinPrizeDraft[]>>({
+    geolocation: [],
+    proximity: [],
   });
 
   // Only show validation errors after a field is touched or the user attempts to launch
@@ -208,6 +223,16 @@ export default function HuntCreatorStudio() {
       }
     }
 
+    let prizeRequest: ReturnType<typeof buildPrizeRequest>;
+    try {
+      prizeRequest = buildPrizeRequest(prizeDraft, huntData, pinDrafts[currentHuntType]);
+    } catch (error) {
+      focusStep('prizes');
+      pushToast((error as Error).message, 'warn');
+      return;
+    }
+    const { pinMax, ...prizeFields } = prizeRequest;
+
     setIsLoading(true);
     setGeneratedUrl('');
 
@@ -216,7 +241,10 @@ export default function HuntCreatorStudio() {
     try {
       const response = await fetch('/api/hunts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(prizeDraft.adminKey ? { 'X-Admin-Key': prizeDraft.adminKey } : {}),
+        },
         body: JSON.stringify({
           name: huntName.trim() || null,
           type: currentHuntType,
@@ -225,7 +253,8 @@ export default function HuntCreatorStudio() {
           creatorPhone: creatorPhone.trim(),
           creatorEmail: creatorEmail.trim(),
           preferredContactMethod,
-          pins: huntData,
+          pins: huntData.map((pin, i) => ({ ...pin, maxCollections: pinMax[i] })),
+          ...prizeFields,
           proximityRadiusFt: currentHuntType === 'proximity' ? proximityRadiusFt : null,
         }),
       });
@@ -258,6 +287,8 @@ export default function HuntCreatorStudio() {
     preferredContactMethod,
     proximityRadiusFt,
     pushToast,
+    prizeDraft,
+    pinDrafts,
   ]);
 
   const shareHunt = useCallback(async () => {
@@ -277,7 +308,25 @@ export default function HuntCreatorStudio() {
     copyToClipboard(generatedUrl);
   }, [generatedUrl, huntName, copyToClipboard]);
 
+  const updatePinDraft = (index: number, patch: Partial<PinPrizeDraft>) => {
+    setPinDrafts((prev) => {
+      const list = [...prev[currentHuntType]];
+      for (let i = 0; i <= index; i++) list[i] ??= EMPTY_PIN_DRAFT;
+      list[index] = { ...list[index], ...patch };
+      return { ...prev, [currentHuntType]: list };
+    });
+  };
+
+  // Drafts are positional, so they must follow pin removals.
+  const dropPinDraft = (index: number) => {
+    setPinDrafts((prev) => ({
+      ...prev,
+      [currentHuntType]: prev[currentHuntType].filter((_, i) => i !== index),
+    }));
+  };
+
   const undoLastPin = () => {
+    dropPinDraft(activePinCount - 1);
     if (currentHuntType === 'geolocation') {
       mapComponentRef.current?.deleteLastPin();
     } else {
@@ -286,6 +335,7 @@ export default function HuntCreatorStudio() {
   };
 
   const clearPins = () => {
+    setPinDrafts((prev) => ({ ...prev, [currentHuntType]: [] }));
     if (currentHuntType === 'geolocation') {
       mapComponentRef.current?.clearAllPins();
     } else {
@@ -295,6 +345,7 @@ export default function HuntCreatorStudio() {
   };
 
   const removePinAt = (idx: number) => {
+    dropPinDraft(idx);
     if (currentHuntType === 'geolocation') {
       mapComponentRef.current?.removePinAt(idx);
     } else {
@@ -657,6 +708,39 @@ export default function HuntCreatorStudio() {
                       </button>
                     </div>
                   </div>
+                </div>
+              )}
+            </section>
+
+            {/* STEP 4 — Prizes & Limits (optional) */}
+            <section className={`step-card ${openSteps.prizes ? 'step-card--active' : ''}`}>
+              <button
+                type="button"
+                className="step-card__head"
+                onClick={() => toggleStep('prizes')}
+                aria-expanded={openSteps.prizes}
+              >
+                <span className="step-card__num">4</span>
+                <span className="step-card__title-wrap">
+                  <span className="step-card__title">Prizes &amp; Limits</span>
+                  <span className="step-card__summary">
+                    {prizeDraft.tier === 'FOR_FUN' ? 'For fun · no prize' : 'Gift card prize'}
+                  </span>
+                </span>
+                <Icons.Caret
+                  size={16}
+                  className={`step-card__chevron ${openSteps.prizes ? 'step-card__chevron--open' : ''}`}
+                />
+              </button>
+              {openSteps.prizes && (
+                <div className="step-card__body">
+                  <PrizeSetup
+                    draft={prizeDraft}
+                    onChange={(patch) => setPrizeDraft((prev) => ({ ...prev, ...patch }))}
+                    pins={currentHuntType === 'geolocation' ? mapMarkers : proximityMarkers}
+                    pinDrafts={pinDrafts[currentHuntType]}
+                    onPinChange={updatePinDraft}
+                  />
                 </div>
               )}
             </section>

@@ -1,7 +1,6 @@
-import { NextResponse } from 'next/server';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import { NextResponse, NextRequest } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import { finalizeHuntIfExhausted } from '@/lib/prizes/completion';
 
 /**
  * @swagger
@@ -88,68 +87,54 @@ const prisma = new PrismaClient();
  *                   example: Failed to record win
  */
 export async function POST(
-  request: Request,
+  request: NextRequest,
   { params }: { params: Promise<{ huntId: string }> }
 ) {
-  const { huntId } = await params;
-  const { userId, timestamp, proofOfWin } = await request.json();
+  if (request.headers.get('X-API-Key') !== process.env.API_KEY_SECRET) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
 
-  if (!userId || !timestamp || !proofOfWin) {
+  const { huntId } = await params;
+  const { userId } = await request.json().catch(() => ({ userId: null }));
+  if (!userId) {
     return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
   }
 
   try {
-    // 1. Validate the win (this is a placeholder and needs actual implementation)
-    // For example, check proofOfWin against game state, user's current location, etc.
-    const isValidWin = true; // Replace with actual validation logic
-
-    if (!isValidWin) {
-      return NextResponse.json({ error: 'Invalid win proof' }, { status: 403 });
+    // The winner is derived only from recorded collections; client claims are ignored.
+    const state = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Hunt" WHERE "id" = ${huntId}::uuid FOR UPDATE`;
+      const hunt = await tx.hunt.findUnique({ where: { id: huntId } });
+      return hunt ? finalizeHuntIfExhausted(tx, hunt, new Date()) : null;
+    });
+    if (!state) return NextResponse.json({ error: 'Hunt not found' }, { status: 404 });
+    if (!state.huntCompleted || state.winnerId !== userId) {
+      return NextResponse.json({ error: 'This player has not won the hunt' }, { status: 403 });
     }
 
-    // 2. Update the Hunt model to mark the winner and completion
-    const updatedHunt = await prisma.hunt.update({
+    const hunt = await prisma.hunt.findUniqueOrThrow({
       where: { id: huntId },
-      data: {
-        winnerId: userId,
-        isCompleted: true,
-        completedAt: new Date(),
-        updatedAt: new Date(),
-      },
-      include: {
-        creator: true,
-        participants: {
-          include: {
-            user: true,
-          },
+      include: { participants: { where: { userId }, include: { user: true } } },
+    });
+    await prisma.huntParticipation.updateMany({ where: { huntId }, data: { notifiedOfCompletion: true } });
+
+    return NextResponse.json(
+      {
+        message: 'Hunt completed successfully',
+        winnerId: state.winnerId,
+        hunt,
+        creatorContactInfo: {
+          preferred: hunt.preferredContactMethod,
+          phone: hunt.creatorPhone,
+          email: hunt.creatorEmail,
+        },
+        winnerContactInfo: {
+          phone: hunt.participants[0]?.participantPhone,
+          name: hunt.participants[0]?.user.name,
         },
       },
-    });
-
-    // 3. Mark all participants as notified of completion (placeholder for future notification system)
-    await prisma.huntParticipation.updateMany({
-      where: { huntId: huntId },
-      data: { notifiedOfCompletion: true },
-    });
-
-    // 4. Prepare response with contact information for the creator to reach the winner
-    const winnerParticipation = updatedHunt.participants.find(p => p.userId === userId);
-    const creatorContactInfo = {
-      preferred: updatedHunt.preferredContactMethod,
-      phone: updatedHunt.creatorPhone,
-      email: updatedHunt.creatorEmail,
-    };
-    const winnerContactInfo = {
-      phone: winnerParticipation?.participantPhone,
-      name: winnerParticipation?.user.name,
-    };
-
-    return NextResponse.json({ 
-      message: 'Hunt completed successfully', 
-      hunt: updatedHunt,
-      creatorContactInfo,
-      winnerContactInfo
-    }, { status: 200 });
+      { status: 200 }
+    );
   } catch (error) {
     console.error('Error recording win:', error);
     return NextResponse.json({ error: 'Failed to record win' }, { status: 500 });

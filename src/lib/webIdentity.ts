@@ -11,6 +11,8 @@ export interface StoredWebPlayer {
   phone: string;
 }
 
+import type { ClaimedPrize } from '@/types/hunt';
+
 const STORAGE_KEYS = {
   deviceId: 'loota_web_device_id',
   userId: 'loota_web_user_id',
@@ -179,10 +181,19 @@ export async function syncWebPlayerWithBackend(params: {
   });
 }
 
+const tokenKey = (huntId: string) => `loota_web_player_token_${huntId}`;
+
+export interface WebLocation {
+  lat: number;
+  lng: number;
+  accuracyMeters?: number;
+}
+
 export async function joinHuntAsWebPlayer(params: {
   huntId: string;
   userId: string;
   phone?: string;
+  location?: WebLocation;
 }): Promise<{ joined: boolean; rejoined: boolean }> {
   const res = await fetch(`/api/client/hunts/${params.huntId}/participants`, {
     method: 'POST',
@@ -190,18 +201,21 @@ export async function joinHuntAsWebPlayer(params: {
     body: JSON.stringify({
       userId: params.userId,
       participantPhone: params.phone ? cleanPhoneDigits(params.phone) : undefined,
+      ...params.location,
     }),
   });
 
+  const data = await res.json().catch(() => ({}));
   if (res.status === 409) {
+    if (data.code === 'HUNT_FULL') throw new Error(`This hunt is full (${data.maxParticipants} players).`);
     return { joined: true, rejoined: true };
   }
 
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
     throw new Error(data.error || data.message || 'Failed to join hunt');
   }
 
+  if (data.playerToken) window.localStorage.setItem(tokenKey(params.huntId), data.playerToken);
   return { joined: true, rejoined: false };
 }
 
@@ -209,27 +223,33 @@ export async function collectPinAsWebPlayer(params: {
   huntId: string;
   pinId: string;
   userId: string;
+  location?: WebLocation;
 }): Promise<{
   collected: boolean;
   alreadyCollected: boolean;
+  /** Set when the server refused for a reason the player should read. */
+  refusal?: string;
   huntCompleted?: boolean;
   winnerId?: string | null;
   remainingPins?: number;
+  claimedPrize?: ClaimedPrize | null;
 }> {
   const res = await fetch(
     `/api/client/hunts/${params.huntId}/pins/${params.pinId}/collect`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ collectedByUserId: params.userId }),
+      body: JSON.stringify({ collectedByUserId: params.userId, ...params.location }),
     }
   );
 
-  if (res.status === 409) {
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 409 && (!data.code || data.code === 'PIN_EXHAUSTED' || data.code === 'ALREADY_COLLECTED_BY_USER')) {
     return { collected: false, alreadyCollected: true };
   }
-
-  const data = await res.json().catch(() => ({}));
+  if (res.status === 409 || res.status === 422 || res.status === 403) {
+    return { collected: false, alreadyCollected: false, refusal: data.error || 'Could not collect that loot' };
+  }
   if (!res.ok) {
     throw new Error(data.error || data.message || 'Failed to collect loot');
   }
@@ -240,5 +260,23 @@ export async function collectPinAsWebPlayer(params: {
     huntCompleted: data.huntCompleted,
     winnerId: data.winnerId,
     remainingPins: data.remainingPins,
+    claimedPrize: data.claimedPrize,
   };
+}
+
+export async function fetchMyPrizes(huntId: string, userId: string): Promise<ClaimedPrize[]> {
+  const token = window.localStorage.getItem(tokenKey(huntId));
+  if (!token) return [];
+  const res = await fetch(`/api/hunts/${huntId}/my-prizes?userId=${encodeURIComponent(userId)}`, {
+    headers: { 'X-Player-Token': token },
+  });
+  return res.ok ? res.json() : [];
+}
+
+export async function sendHeartbeat(huntId: string, userId: string, location: WebLocation): Promise<void> {
+  await fetch(`/api/client/hunts/${huntId}/location`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId, ...location }),
+  });
 }

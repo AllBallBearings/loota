@@ -20,44 +20,58 @@ model User {
   huntsWon       Hunt[]              @relation("Winner")
   participations HuntParticipation[]
   collectedPins  Pin[]               @relation("CollectedPins")
+  pinCollections PinCollection[]
+  claimedPrizes  Prize[]             @relation("ClaimedPrizes")
+  locationLogs   PlayerLocationLog[]
 }
 
 model Hunt {
-  id                     String              @id @default(uuid()) @db.Uuid
+  id                     String                @id @default(uuid()) @db.Uuid
   type                   String
-  winnerId               String?             @db.Uuid
-  createdAt              DateTime            @default(now())
-  updatedAt              DateTime            @updatedAt
-  creatorId              String?             @db.Uuid
+  winnerId               String?               @db.Uuid
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
+  creatorId              String?               @db.Uuid
   name                   String?
   proximityRadiusFt      Int?
   creatorPhone           String?
   creatorEmail           String?
   preferredContactMethod String?
-  isCompleted            Boolean             @default(false)
+  isCompleted            Boolean               @default(false)
   completedAt            DateTime?
-  creator                User?               @relation("CreatedHunts", fields: [creatorId], references: [id])
-  winner                 User?               @relation("Winner", fields: [winnerId], references: [id])
+  creator                User?                 @relation("CreatedHunts", fields: [creatorId], references: [id])
+  winner                 User?                 @relation("Winner", fields: [winnerId], references: [id])
   participants           HuntParticipation[]
   pins                   Pin[]
+  mode                   HuntMode              @default(PRIVATE_RACE)
+  prizeTier              HuntPrizeTier         @default(FOR_FUN)
+  maxParticipants        Int?
+  collectionLimits       HuntCollectionLimit[]
+  pinCollections         PinCollection[]
+  prizes                 Prize[]
+  locationLogs           PlayerLocationLog[]
 }
 
 model Pin {
-  id                String    @id @default(uuid()) @db.Uuid
-  huntId            String    @db.Uuid
+  id                String          @id @default(uuid()) @db.Uuid
+  huntId            String          @db.Uuid
   lat               Decimal?
   lng               Decimal?
   distanceFt        Decimal?
   directionStr      String?
   x                 Decimal?
   y                 Decimal?
-  createdAt         DateTime  @default(now())
+  createdAt         DateTime        @default(now())
   collectedAt       DateTime?
-  collectedByUserId String?   @db.Uuid
-  order             Int       @default(0)
-  objectType        String    @default("coin")
-  collectedByUser   User?     @relation("CollectedPins", fields: [collectedByUserId], references: [id])
-  hunt              Hunt      @relation(fields: [huntId], references: [id], onDelete: Cascade)
+  collectedByUserId String?         @db.Uuid
+  order             Int             @default(0)
+  objectType        String          @default("coin")
+  collectedByUser   User?           @relation("CollectedPins", fields: [collectedByUserId], references: [id])
+  hunt              Hunt            @relation(fields: [huntId], references: [id], onDelete: Cascade)
+  maxCollections    Int?            @default(1)
+  collectedCount    Int             @default(0)
+  collections       PinCollection[]
+  prizes            Prize[]
 }
 
 model HuntParticipation {
@@ -71,4 +85,126 @@ model HuntParticipation {
   user                 User     @relation(fields: [userId], references: [id])
 
   @@unique([userId, huntId])
+}
+
+enum HuntMode {
+  PRIVATE_RACE
+  GLOBAL_PERSISTENT
+}
+
+enum HuntPrizeTier {
+  FOR_FUN
+  HOST_SUPPLIED
+  VERIFIED
+}
+
+enum PrizeFulfillmentType {
+  CREATOR_CODE
+  AGGREGATOR_PAYOUT
+  MERCHANT_VOUCHER
+  MANUAL_HANDOFF
+}
+
+enum PrizeVerificationLevel {
+  UNVERIFIED
+  ADMIN_VERIFIED
+  ESCROW_FUNDED
+  MERCHANT_VERIFIED
+}
+
+enum PrizeStatus {
+  DRAFT
+  AVAILABLE
+  CLAIMED
+  PENDING_REVIEW
+  FULFILLED
+  EXPIRED
+  REFUNDED
+}
+
+model PinCollection {
+  id               String   @id @default(uuid()) @db.Uuid
+  pinId            String   @db.Uuid
+  huntId           String   @db.Uuid
+  userId           String   @db.Uuid
+  collectedAt      DateTime @default(now())
+  lat              Decimal?
+  lng              Decimal?
+  accuracyMeters   Float?
+  distanceToPinFt  Float?
+  computedSpeedMph Float?
+  ipCountry        String?
+  ipDistanceMiles  Float?
+  flaggedReason    String?
+  pin              Pin      @relation(fields: [pinId], references: [id], onDelete: Cascade)
+  hunt             Hunt     @relation(fields: [huntId], references: [id], onDelete: Cascade)
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  claimedPrize     Prize?
+
+  @@unique([pinId, userId])
+  @@index([huntId, userId])
+  @@index([pinId])
+}
+
+model HuntCollectionLimit {
+  id           String @id @default(uuid()) @db.Uuid
+  huntId       String @db.Uuid
+  objectType   String
+  maxPerPlayer Int?
+  hunt         Hunt   @relation(fields: [huntId], references: [id], onDelete: Cascade)
+
+  @@unique([huntId, objectType])
+}
+
+model Prize {
+  id                    String                 @id @default(uuid()) @db.Uuid
+  huntId                String                 @db.Uuid
+  pinId                 String?                @db.Uuid
+  rewardGroupId         String?                @db.Uuid
+  title                 String
+  brand                 String?
+  fulfillmentType       PrizeFulfillmentType   @default(CREATOR_CODE)
+  verificationLevel     PrizeVerificationLevel @default(UNVERIFIED)
+  status                PrizeStatus            @default(AVAILABLE)
+  encryptedPayload      String?
+  currency              String                 @default("USD")
+  faceValueCents        Int?
+  platformFeeCents      Int?
+  totalChargedCents     Int?
+  stripePaymentIntentId String?                @unique
+  externalOrderId       String?                @unique
+  claimedByUserId       String?                @db.Uuid
+  pinCollectionId       String?                @unique @db.Uuid
+  claimedAt             DateTime?
+  fulfilledAt           DateTime?
+  expiresAt             DateTime?
+  reviewNote            String?
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+  hunt                  Hunt                   @relation(fields: [huntId], references: [id], onDelete: Cascade)
+  pin                   Pin?                   @relation(fields: [pinId], references: [id], onDelete: Cascade)
+  claimedByUser         User?                  @relation("ClaimedPrizes", fields: [claimedByUserId], references: [id])
+  pinCollection         PinCollection?         @relation(fields: [pinCollectionId], references: [id])
+
+  @@index([huntId, status])
+  @@index([pinId, status])
+  @@index([claimedByUserId])
+}
+
+model PlayerLocationLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @db.Uuid
+  huntId         String   @db.Uuid
+  eventType      String
+  lat            Decimal
+  lng            Decimal
+  accuracyMeters Float?
+  ipLat          Float?
+  ipLng          Float?
+  ipCountry      String?
+  recordedAt     DateTime @default(now())
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  hunt           Hunt     @relation(fields: [huntId], references: [id], onDelete: Cascade)
+
+  @@index([userId, huntId, recordedAt])
 }
