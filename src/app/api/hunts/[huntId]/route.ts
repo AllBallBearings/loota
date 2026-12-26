@@ -1,3 +1,4 @@
+import { isAwaitingStart } from '@/lib/huntStart';
 import { isAdminRequest } from '@/lib/adminAuth';
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
@@ -203,6 +204,8 @@ export async function GET(
         mode: true,
         prizeTier: true,
         maxParticipants: true,
+        manualStart: true,
+        startsAt: true,
         collectionLimits: { select: { objectType: true, maxPerPlayer: true } },
         // Explicit select: encryptedPayload must never leave the server here.
         prizes: {
@@ -280,10 +283,17 @@ export async function GET(
     const isWinner = requesterId === hunt.winnerId;
     const isCompleted = hunt.isCompleted;
 
+    // Loot locations are not sent to anyone until the hunt starts.
+    const now = new Date();
+    const awaitingStart = !hunt.isCompleted && isAwaitingStart(hunt, now);
+
     // Manually convert Decimal fields to numbers for frontend compatibility
     const processedHunt = {
       ...hunt,
-      pins: hunt.pins.map(pin => ({
+      awaitingStart,
+      startsInMs: awaitingStart && hunt.startsAt ? hunt.startsAt.getTime() - now.getTime() : null,
+      pinCount: hunt.pins.length,
+      pins: (awaitingStart ? [] : hunt.pins).map(pin => ({
         ...pin,
         lat: pin.lat ? Number(pin.lat) : undefined,
         lng: pin.lng ? Number(pin.lng) : undefined,

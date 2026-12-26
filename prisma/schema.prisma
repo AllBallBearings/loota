@@ -46,6 +46,8 @@ model Hunt {
   mode                   HuntMode              @default(PRIVATE_RACE)
   prizeTier              HuntPrizeTier         @default(FOR_FUN)
   maxParticipants        Int?
+  manualStart            Boolean               @default(false)
+  startsAt               DateTime?
   collectionLimits       HuntCollectionLimit[]
   pinCollections         PinCollection[]
   prizes                 Prize[]

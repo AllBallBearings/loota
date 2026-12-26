@@ -1,3 +1,4 @@
+import { parseStartConfig } from '@/lib/huntStart';
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdminRequest } from '@/lib/adminAuth';
@@ -263,6 +264,7 @@ export async function POST(request: NextRequest) {
     }
 
     const config = parsePrizeConfig(body, pins, isAdminRequest(request));
+    const start = parseStartConfig(body);
 
     // Ensure the creator user exists. If not, create a user with the provided name.
     // In a real application, creatorId would come from an authenticated session.
@@ -323,6 +325,7 @@ export async function POST(request: NextRequest) {
         mode: config.mode,
         prizeTier: config.prizeTier,
         maxParticipants: config.maxParticipants,
+        ...start,
         collectionLimits: { create: config.limits },
         name: name || null,
         type: type,

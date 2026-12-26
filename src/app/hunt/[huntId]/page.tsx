@@ -10,6 +10,8 @@ import { ProximityContainer } from '@/components/ProximityContainer';
 import { LootLocationsList } from '@/components/LootLocationsList';
 import { UniversalLinkGenerator } from '@/components/UniversalLinkGenerator';
 import { JoinHuntButton } from '@/components/JoinHuntButton';
+import { StartCountdown } from '@/components/StartCountdown';
+import { PinEditor } from '@/components/PinEditor';
 import { Icons } from '@/components/Icons';
 import { TopBar } from '@/components/AppShell';
 import { LootToken3D } from '@/components/LootToken3D';
@@ -36,6 +38,7 @@ export default function HuntViewerPage() {
   const [idCopied, setIdCopied] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'resetLoot' | 'clearLooters' | 'endHunt' | null>(null);
   const [adminKey, setAdminKey] = useState('');
+  const [editingPins, setEditingPins] = useState(false);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
@@ -96,6 +99,20 @@ export default function HuntViewerPage() {
       (window as unknown as { highlightMapPin: (id: string) => void }).highlightMapPin(pinId);
     }
   }, []);
+
+  const commenceLooting = async () => {
+    const response = await fetch(`/api/hunts/${huntId}/start`, {
+      method: 'POST',
+      headers: { 'X-Admin-Key': adminKey },
+    });
+    if (!response.ok) {
+      const errorData = await response.json();
+      pushToast(errorData.error || 'Could not start the hunt.', 'danger');
+      return;
+    }
+    await fetchHunt();
+    pushToast('Looting has commenced!', 'ok');
+  };
 
   const executeHostAction = async () => {
     if (!hunt || !confirmAction) return;
@@ -252,7 +269,7 @@ export default function HuntViewerPage() {
     return getLatestCollectionTime(a.pins) - getLatestCollectionTime(b.pins);
   });
 
-  const totalPinsPlaced = hunt.pins.length;
+  const totalPinsPlaced = hunt.pinCount ?? hunt.pins.length;
   const collectedCount = hunt.pins.filter((p) => p.collectedByUserId).length;
   const completionPct =
     totalPinsPlaced > 0 ? Math.round((collectedCount / totalPinsPlaced) * 100) : 0;
@@ -273,7 +290,7 @@ export default function HuntViewerPage() {
           ) : (
             <span className="badge badge--meadow">
               <span className="live-dot" />
-              Live · Auto-syncs 5s
+              {hunt.awaitingStart ? 'Not started' : 'Live'} · Auto-syncs 5s
             </span>
           )
         }
@@ -424,6 +441,44 @@ export default function HuntViewerPage() {
           </button>
         </div>
       </section>
+
+      {hunt.awaitingStart && (
+        <section className="panel" aria-label="Hunt start" data-testid="host-start-panel" style={{ margin: '0 0 0.6rem' }}>
+          <div className="panel__body" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center' }}>
+            <span style={{ flex: 1, minWidth: 220 }}>
+              <StartCountdown startsAt={hunt.startsAt} startsInMs={hunt.startsInMs} />{' '}
+              Loot stays hidden until then ({hunt.pinCount} {hunt.pinCount === 1 ? 'drop' : 'drops'}).
+            </span>
+            {isHuntCreator && (
+              <>
+                <input type="password" className="input" aria-label="Admin key to start" placeholder="Admin key"
+                  style={{ width: 170 }} value={adminKey} onChange={(e) => setAdminKey(e.target.value)} />
+                <button type="button" className="btn btn--subtle" onClick={() => setEditingPins(true)}>
+                  Edit Pins
+                </button>
+                <button type="button" className="btn btn--primary" onClick={commenceLooting}>
+                  <Icons.Lightning size={16} weight="fill" />
+                  Commence Looting
+                </button>
+              </>
+            )}
+          </div>
+        </section>
+      )}
+
+      {editingPins && hunt.awaitingStart && (
+        <PinEditor
+          huntId={hunt.id}
+          adminKey={adminKey}
+          onClose={(saved) => {
+            setEditingPins(false);
+            if (saved) {
+              pushToast('Pins saved.', 'ok');
+              void fetchHunt();
+            }
+          }}
+        />
+      )}
 
       {/* ---------------- 2-Column Zero-Scroll Command Deck ---------------- */}
       <main className={`command-deck ${railCollapsed ? 'command-deck--collapsed' : ''}`}>
@@ -653,12 +708,19 @@ export default function HuntViewerPage() {
                     </div>
                   )}
 
-                  <LootLocationsList
-                    pins={hunt.pins}
-                    onPinClick={handlePinClick}
-                    selectedPinId={selectedPinId}
-                    bare
-                  />
+                  {hunt.awaitingStart ? (
+                    <div className="empty">
+                      <span className="empty__title">Loot is hidden</span>
+                      <span className="empty__text">It appears when the hunt begins.</span>
+                    </div>
+                  ) : (
+                    <LootLocationsList
+                      pins={hunt.pins}
+                      onPinClick={handlePinClick}
+                      selectedPinId={selectedPinId}
+                      bare
+                    />
+                  )}
                 </>
               )}
 

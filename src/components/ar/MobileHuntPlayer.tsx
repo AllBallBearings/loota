@@ -14,6 +14,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { ClaimedPrize, HuntData } from '@/types/hunt';
 import { PrizeRevealCard } from '@/components/PrizeRevealCard';
+import { StartCountdown } from '@/components/StartCountdown';
 import {
   isPinExhausted,
   pinCollectors,
@@ -57,7 +58,7 @@ import {
 } from '@/lib/webIdentity';
 import '@/styles/ar-player.css';
 
-type PlayerStage = 'loading' | 'join' | 'playing' | 'victory';
+type PlayerStage = 'loading' | 'join' | 'lobby' | 'playing' | 'victory';
 
 interface MobileHuntPlayerProps {
   huntId: string;
@@ -307,6 +308,31 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
     };
   }, [stage, fetchHuntState, playerUserId]);
 
+  // Waiting to start: poll until the host or the clock starts the hunt.
+  const awaitingStart = Boolean(hunt?.awaitingStart);
+  useEffect(() => {
+    if (stage !== 'lobby' && !(stage === 'join' && awaitingStart)) return;
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const fresh = await fetchHuntState();
+        if (cancelled) return;
+        setHunt(fresh);
+        if (fresh.awaitingStart || stage !== 'lobby') return;
+        setLocalCollectedIds(unavailablePinIds(fresh, playerUserId));
+        setStage(fresh.isCompleted ? 'victory' : 'playing');
+        pushToast('Looting has commenced!', 'ok');
+      } catch {
+        // Non-fatal transient poll error
+      }
+    };
+    const interval = window.setInterval(check, AR_GAMEPLAY_CONFIG.gameplay.completionPollIntervalMs);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [stage, awaitingStart, fetchHuntState, playerUserId, pushToast]);
+
   // Spacebar support for Hold-to-Summon in Desktop Simulator
   useEffect(() => {
     if (stage !== 'playing') return;
@@ -377,6 +403,11 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
 
       setPreferredMode(launchMode);
       setResolvedMode(launchMode);
+      if (freshHunt.awaitingStart) {
+        // Permissions were granted on this tap; wait here until the loot is revealed.
+        setStage('lobby');
+        return;
+      }
       setStage('playing');
       pushToast(
         launchMode === 'simulator'
@@ -720,6 +751,12 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
             )}
           </div>
 
+          {hunt.awaitingStart && (
+            <p style={{ margin: '0 0 12px', fontSize: 13 }}>
+              <StartCountdown startsAt={hunt.startsAt} startsInMs={hunt.startsInMs} /> Join now to be ready.
+            </p>
+          )}
+
           <p data-testid="ar-prize-tier" style={{ margin: '0 0 12px', fontSize: 12.5, fontWeight: 800 }}>
             {PRIZE_TIER_LABELS[hunt.prizeTier ?? 'FOR_FUN']}
           </p>
@@ -826,6 +863,23 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
               <span>Play in 3D Simulator (No Camera Needed)</span>
             </button>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (stage === 'lobby') {
+    return (
+      <div data-testid="ar-lobby" style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: 24, textAlign: 'center' }}>
+        <div style={{ display: 'grid', gap: 12, maxWidth: 340 }}>
+          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800 }}>You&apos;re in!</h1>
+          <p style={{ margin: 0 }}>{hunt.name || 'Loota Treasure Hunt'}</p>
+          <p style={{ margin: 0 }}>
+            <StartCountdown startsAt={hunt.startsAt} startsInMs={hunt.startsInMs} />
+          </p>
+          <p style={{ margin: 0, fontSize: 13 }}>
+            {hunt.participants.length} {hunt.participants.length === 1 ? 'hunter' : 'hunters'} joined. Keep this page open.
+          </p>
         </div>
       </div>
     );

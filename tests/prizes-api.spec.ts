@@ -214,6 +214,109 @@ test('only the admin key can remove a player through the website', async ({ requ
   expect((await remove({ 'X-Admin-Key': process.env.ADMIN_ACCESS_KEY ?? '' })).status()).toBe(200);
 });
 
+test('a waiting hunt hides its loot and refuses collects until the host starts it', async ({ request }) => {
+  const h = await hunt(request, [{ distanceFt: 5, directionStr: 'N' }], { manualStart: true });
+  const view = async () => (await request.get(`/api/client/hunts/${h.id}`)).json();
+  expect(await view()).toMatchObject({ awaitingStart: true, pins: [], pinCount: 1, startsAt: null });
+
+  expect((await request.post(`/api/hunts/${h.id}/start`)).status()).toBe(403);
+  const userId = await player(request);
+  expect((await request.post(`/api/client/hunts/${h.id}/participants`, { data: { userId } })).status()).toBe(201);
+  expect((await view()).awaitingStart).toBe(true);
+
+  const admin = { 'X-Admin-Key': process.env.ADMIN_ACCESS_KEY ?? '' };
+  expect((await request.post(`/api/hunts/${h.id}/start`, { headers: admin })).status()).toBe(200);
+  const live = await view();
+  expect(live.awaitingStart).toBe(false);
+  expect(live.pins).toHaveLength(1);
+  expect((await collect(request, h.id, live.pins[0].id, userId)).status()).toBe(200);
+});
+
+test('a scheduled hunt opens by itself and rejects bad start times', async ({ request }) => {
+  const pins = [{ distanceFt: 5, directionStr: 'N' }];
+  const soon = new Date(Date.now() + 4000).toISOString();
+  const h = await hunt(request, pins, { startsAt: soon });
+  const before = await (await request.get(`/api/client/hunts/${h.id}`)).json();
+  expect(before).toMatchObject({ awaitingStart: true, pins: [], startsAt: soon });
+  expect(before.startsInMs).toBeGreaterThan(0);
+
+  await expect
+    .poll(async () => (await (await request.get(`/api/client/hunts/${h.id}`)).json()).pins.length, { timeout: 15000 })
+    .toBe(1);
+
+  for (const bad of [{ startsAt: '2020-01-01T00:00:00Z' }, { startsAt: 'soon' }, { startInMinutes: -5 }]) {
+    const creatorId = randomUUID();
+    const res = await request.post('/api/hunts', {
+      data: { type: 'proximity', creatorId, creatorPhone: creatorId, creatorEmail: `${creatorId}@example.test`, pins, ...bad },
+    });
+    expect(res.status()).toBe(400);
+  }
+});
+
+test('players wait in the lobby until looting commences', async ({ page, request }) => {
+  const h = await hunt(request, [{ distanceFt: 10, directionStr: 'N', x: 0, y: 10 }], {
+    manualStart: true,
+    creatorId: 'a1b2c3d4-e5f6-7890-1234-000000000001', // the web studio's host ID
+  });
+  await page.goto(`/hunt/${h.id}/play`);
+  await page.getByTestId('ar-join-name').fill('Lobby Player');
+  await page.locator('input[type="tel"]').fill(`555${String(Date.now()).slice(-7)}`);
+  await page.getByTestId('ar-join-sim-btn').click();
+  await expect(page.getByTestId('ar-lobby')).toContainText('Waiting for the host');
+
+  const host = await page.context().newPage();
+  await host.goto(`/hunt/${h.id}`);
+  await host.getByLabel('Admin key to start').fill(process.env.ADMIN_ACCESS_KEY ?? '');
+  await host.getByRole('button', { name: 'Commence Looting' }).click();
+  await expect(host.getByTestId('host-start-panel')).toBeHidden();
+  await page.bringToFront();
+  await expect(page.getByTestId('ar-lobby')).toBeHidden({ timeout: 15000 });
+});
+
+test('the host can move, add and remove pins only before the start', async ({ page, request }) => {
+  const pin = (y: number, objectType = 'coin') => ({ distanceFt: y, directionStr: 'N', x: 0, y, objectType });
+  const h = await hunt(request, [pin(10, 'giftCard'), pin(20)], {
+    manualStart: true,
+    creatorId: 'a1b2c3d4-e5f6-7890-1234-000000000001',
+    prizeTier: 'HOST_SUPPLIED',
+    prizes: [{ pinIndex: 0, title: 'Card', payload: { code: 'KEEP' } }],
+  });
+  const admin = { 'X-Admin-Key': process.env.ADMIN_ACCESS_KEY ?? '' };
+  const url = `/api/hunts/${h.id}/pins`;
+  expect((await request.get(url)).status()).toBe(403);
+  expect((await request.put(url, { data: { pins: [pin(5)] } })).status()).toBe(403);
+
+  const [card, coin] = (await (await request.get(url, { headers: admin })).json()).pins;
+  expect(card.hasPrize).toBe(true);
+  const dropCard = await request.put(url, { headers: admin, data: { pins: [coin] } });
+  expect((await dropCard.json()).code).toBe('PIN_HAS_PRIZE');
+
+  // Through the screen: move the card, remove the old coin, add a new one.
+  await page.goto(`/hunt/${h.id}`);
+  await page.getByLabel('Admin key to start').fill(process.env.ADMIN_ACCESS_KEY ?? '');
+  await page.getByRole('button', { name: 'Edit Pins' }).click();
+  const editor = page.getByTestId('pin-editor');
+  const dish = editor.locator('#proximity-circle');
+  const box = async () => (await dish.boundingBox())!;
+  await expect(editor.getByRole('button', { name: 'Remove pin 1' })).toBeDisabled();
+  await editor.getByRole('button', { name: 'Move' }).first().click();
+  await dish.click({ position: { x: (await box()).width * 0.75, y: (await box()).height / 2 } });
+  await editor.getByRole('button', { name: 'Remove pin 2' }).click();
+  await dish.click({ position: { x: (await box()).width / 2, y: (await box()).height * 0.75 } });
+  await editor.getByRole('button', { name: 'Save Pins' }).click();
+  await expect(editor).toBeHidden();
+
+  const saved = (await (await request.get(url, { headers: admin })).json()).pins;
+  expect(saved).toHaveLength(2);
+  expect(saved[0]).toMatchObject({ id: card.id, hasPrize: true });
+  expect(saved[0].directionStr).not.toBe('N');
+  expect(saved[1].id).not.toBe(coin.id);
+
+  await request.post(`/api/hunts/${h.id}/start`, { headers: admin });
+  const late = await request.put(url, { headers: admin, data: { pins: saved } });
+  expect((await late.json()).code).toBe('HUNT_STARTED');
+});
+
 test('a host who already played can still create a hunt with their own phone', async ({ request }) => {
   const phone = String(Date.now()).slice(-10);
   await request.post('/api/users/register', { data: { name: 'Me', phone, deviceId: randomUUID() } });

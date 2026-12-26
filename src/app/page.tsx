@@ -1,5 +1,6 @@
 'use client';
 
+import { StartSetup, buildStartRequest, EMPTY_START_DRAFT, type StartDraft } from '@/components/StartSetup';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import MapComponent, { MapComponentRef, MapMarker } from '../components/MapComponent';
 import ProximityComponent, { ProximityComponentRef, ProximityMarkerData } from '../components/ProximityComponent';
@@ -51,6 +52,7 @@ export default function HuntCreatorStudio() {
   const [generatedUrl, setGeneratedUrl] = useState<string>('');
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
   const [isLoading, setIsLoading] = useState(false);
+  const [startDraft, setStartDraft] = useState<StartDraft>(EMPTY_START_DRAFT);
   const [proximityRadiusFt, setProximityRadiusFt] = useState(100);
   const [mapView, setMapView] = useState<'roadmap' | 'satellite'>('roadmap');
   const [dockOpen, setDockOpen] = useState(true);
@@ -233,6 +235,15 @@ export default function HuntCreatorStudio() {
     }
     const { pinMax, ...prizeFields } = prizeRequest;
 
+    let startFields: ReturnType<typeof buildStartRequest>;
+    try {
+      startFields = buildStartRequest(startDraft);
+    } catch (error) {
+      focusStep('details');
+      pushToast((error as Error).message, 'warn');
+      return;
+    }
+
     setIsLoading(true);
     setGeneratedUrl('');
 
@@ -255,6 +266,7 @@ export default function HuntCreatorStudio() {
           preferredContactMethod,
           pins: huntData.map((pin, i) => ({ ...pin, maxCollections: pinMax[i] })),
           ...prizeFields,
+          ...startFields,
           proximityRadiusFt: currentHuntType === 'proximity' ? proximityRadiusFt : null,
         }),
       });
@@ -289,6 +301,7 @@ export default function HuntCreatorStudio() {
     pushToast,
     prizeDraft,
     pinDrafts,
+    startDraft,
   ]);
 
   const shareHunt = useCallback(async () => {
@@ -579,6 +592,7 @@ export default function HuntCreatorStudio() {
                       <p className="field__error">Shown to players joining your hunt.</p>
                     )}
                   </div>
+                  <StartSetup draft={startDraft} onChange={setStartDraft} />
                 </div>
               )}
             </section>
