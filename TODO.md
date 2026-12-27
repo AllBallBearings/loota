@@ -22,6 +22,7 @@ Read this before continuing Phase 1 work. Spec: `docs/phase-1-prizes-and-collect
 - Removing a player through the website needs the admin key (otherwise anyone could rejoin as them and get their token). Joining under an ID that never joined is still possible until there is sign-in.
 
 - Delayed start (branch `codex/delayed-start`): countdown, set time, or a Commence Looting button (`POST /api/hunts/[huntId]/start`, `X-Admin-Key`). The API sends no pins before the start. Needs migration `20261226000000_hunt_start`, applied to production before deploying. The iOS app has no waiting screen; it just sees no loot. Before the start the host can move, add and remove pins (Edit Pins; `GET`/`PUT /api/hunts/[huntId]/pins`). Prize pins can move but not be removed, and codes cannot be edited.
+- Player welcome and themes: hosts can add a note (`hostNote`, 500 characters max) that players see in a welcome modal and on the join screen. Needs migration `20261227000000_hunt_host_note`, applied to production before deploying. Colors for both light and dark mode live in `shared/experience/design-tokens.json`.
 
 Weekend run:
 

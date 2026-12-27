@@ -71,7 +71,7 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
 
   return (
     <div role="dialog" aria-label="Edit pins" data-testid="pin-editor"
-      style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'var(--surface, #fffdf8)', display: 'flex', flexDirection: 'column' }}>
+      style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'var(--surface)', display: 'flex', flexDirection: 'column' }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', padding: 10 }}>
         <span style={{ flex: 1, minWidth: 200, fontWeight: 700, fontSize: 14 }}>
           {isMap ? 'Drag a pin to move it. Tap the map to add a coin.' : 'Tap Move, then tap the radar. Tap the radar to add a coin.'}

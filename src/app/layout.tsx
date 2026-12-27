@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
+import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import "./globals.css";
 
 // Expressive outdoor-gaming display face — chunky, joyful, high craft (self-hosted for reliable builds).
@@ -38,7 +39,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#F3EFE3",
+  themeColor: "#1F5FEA",
 };
 
 export default function RootLayout({
@@ -49,9 +50,12 @@ export default function RootLayout({
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${bricolage.variable} ${jakarta.variable} ${jetbrainsMono.variable}`}
     >
       <body className="antialiased">
+        {/* Runs before paint so dark mode never flashes light. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         {children}
       </body>
     </html>

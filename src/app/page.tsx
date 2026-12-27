@@ -1,5 +1,7 @@
 'use client';
 
+import { HOST_NOTE_MAX_LENGTH } from '@/lib/loot';
+import { markIntroSeen } from '@/lib/huntIntro';
 import { StartSetup, buildStartRequest, EMPTY_START_DRAFT, type StartDraft } from '@/components/StartSetup';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import MapComponent, { MapComponentRef, MapMarker } from '../components/MapComponent';
@@ -27,12 +29,12 @@ const PROXIMITY_RADIUS_OPTIONS = [
 const CONFETTI_PIECES = [
   { left: '8%', color: '#FFC21A', delay: '0s' },
   { left: '18%', color: '#FF5428', delay: '0.15s' },
-  { left: '31%', color: '#18A957', delay: '0.08s' },
-  { left: '44%', color: '#1E88E5', delay: '0.22s' },
+  { left: '31%', color: '#12B25A', delay: '0.08s' },
+  { left: '44%', color: '#1F6FF2', delay: '0.22s' },
   { left: '58%', color: '#8B5CF6', delay: '0.05s' },
   { left: '70%', color: '#FFC21A', delay: '0.18s' },
   { left: '82%', color: '#FF5428', delay: '0.1s' },
-  { left: '91%', color: '#18A957', delay: '0.25s' },
+  { left: '91%', color: '#12B25A', delay: '0.25s' },
 ];
 
 type AccordionKey = 'mode' | 'details' | 'contact' | 'prizes';
@@ -43,6 +45,7 @@ export default function HuntCreatorStudio() {
   const [mapMarkers, setMapMarkers] = useState<MapMarker[]>([]);
   const [proximityMarkers, setProximityMarkers] = useState<ProximityMarkerData[]>([]);
   const [huntName, setHuntName] = useState<string>('');
+  const [hostNote, setHostNote] = useState<string>('');
   const [userName, setUserName] = useState<string>('');
   const [creatorPhone, setCreatorPhone] = useState<string>('');
   const [creatorEmail, setCreatorEmail] = useState<string>('');
@@ -258,6 +261,7 @@ export default function HuntCreatorStudio() {
         },
         body: JSON.stringify({
           name: huntName.trim() || null,
+          hostNote: hostNote.trim() || null,
           type: currentHuntType,
           creatorId,
           creatorName: userName.trim() || 'Anonymous Creator',
@@ -278,6 +282,7 @@ export default function HuntCreatorStudio() {
 
       const { huntId } = await response.json();
       const fullUrl = `${window.location.origin}/hunt/${huntId}`;
+      markIntroSeen(huntId); // The host does not need the player intro.
       setGeneratedUrl(fullUrl);
       pushToast('Supply drop is LIVE! Share the link or QR code.', 'ok');
     } catch (error) {
@@ -293,6 +298,7 @@ export default function HuntCreatorStudio() {
     isPhoneMissing,
     currentHuntType,
     huntName,
+    hostNote,
     userName,
     creatorPhone,
     creatorEmail,
@@ -592,6 +598,22 @@ export default function HuntCreatorStudio() {
                       <p className="field__error">Shown to players joining your hunt.</p>
                     )}
                   </div>
+                  <div className="field">
+                    <label className="field__label" htmlFor="host-note">
+                      <span>Note to players (optional)</span>
+                      <span>{hostNote.length}/{HOST_NOTE_MAX_LENGTH}</span>
+                    </label>
+                    <textarea
+                      id="host-note"
+                      className="input"
+                      rows={3}
+                      value={hostNote}
+                      onChange={(e) => setHostNote(e.target.value)}
+                      placeholder="Meet at the big oak at 3. Watch for dogs, and have fun!"
+                      maxLength={HOST_NOTE_MAX_LENGTH}
+                    />
+                    <p style={{ margin: 0, fontSize: '0.75rem' }}>Players see this when they join.</p>
+                  </div>
                   <StartSetup draft={startDraft} onChange={setStartDraft} />
                 </div>
               )}
@@ -813,7 +835,7 @@ export default function HuntCreatorStudio() {
             >
               {isLoading ? (
                 <>
-                  <span className="spinner" style={{ width: 16, height: 16, borderTopColor: '#FFFDF8' }} />
+                  <span className="spinner" style={{ width: 16, height: 16, borderTopColor: 'var(--on-accent)' }} />
                   Launching Drop…
                 </>
               ) : (

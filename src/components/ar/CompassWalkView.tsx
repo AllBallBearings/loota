@@ -10,7 +10,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { PinData } from '@/types/hunt';
 import { Icons } from '@/components/Icons';
-import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS } from '@/lib/ar/experienceConfig';
+import { AR_GAMEPLAY_CONFIG, COLOR_VARS } from '@/lib/ar/experienceConfig';
 import {
   degreesToRadians,
   formatDistanceFeet,
@@ -187,7 +187,7 @@ export const CompassWalkView: React.FC<CompassWalkViewProps> = ({
       {/* Main Low-Power OLED Compass Stage */}
       <div className="ar-walk-body">
         <div className="ar-walk-subtitle">
-          <Icons.Lightning size={13} weight="fill" color={DESIGN_TOKENS.colors.meadowBright} />
+          <Icons.Lightning size={13} weight="fill" color={COLOR_VARS.meadowBright} />
           <span>Camera &amp; SLAM paused · Saving battery</span>
         </div>
 
@@ -195,7 +195,7 @@ export const CompassWalkView: React.FC<CompassWalkViewProps> = ({
 
         {isLootNearby ? (
           <div className="ar-walk-arrival-banner" data-testid="ar-walk-arrival-banner">
-            <Icons.Sparkle size={16} weight="fill" color={DESIGN_TOKENS.colors.gold} />
+            <Icons.Sparkle size={16} weight="fill" color={COLOR_VARS.gold} />
             <span>Loot within 100 ft! Wake AR Camera to spot &amp; collect.</span>
           </div>
         ) : null}
@@ -216,8 +216,8 @@ export const CompassWalkView: React.FC<CompassWalkViewProps> = ({
               cx={10 + northX}
               cy={10 + northY}
               r="7.5"
-              fill="rgba(22,38,29,0.95)"
-              stroke="rgba(255,253,248,0.75)"
+              fill="rgba(12,20,54,0.95)"
+              stroke="rgba(255,255,255,0.75)"
               strokeWidth="1.2"
             />
             <text
@@ -226,7 +226,7 @@ export const CompassWalkView: React.FC<CompassWalkViewProps> = ({
               textAnchor="middle"
               fontSize="8.5"
               fontWeight="900"
-              fill={DESIGN_TOKENS.colors.blazeBright}
+              fill={COLOR_VARS.blazeBright}
               fontFamily="var(--font-jetbrains-mono, monospace)"
             >
               N
@@ -247,8 +247,8 @@ export const CompassWalkView: React.FC<CompassWalkViewProps> = ({
                   cx={cx}
                   cy={cy}
                   r={nearest?.pin.id === v.pin.id ? 5.5 : 4}
-                  fill={isEpic ? DESIGN_TOKENS.colors.epicBright : DESIGN_TOKENS.colors.gold}
-                  stroke={DESIGN_TOKENS.colors.ink}
+                  fill={isEpic ? COLOR_VARS.epicBright : COLOR_VARS.gold}
+                  stroke={COLOR_VARS.outline}
                   strokeWidth="1.5"
                 />
               );
@@ -263,15 +263,15 @@ export const CompassWalkView: React.FC<CompassWalkViewProps> = ({
           >
             <polygon
               points="32,4 50,54 32,42"
-              fill={DESIGN_TOKENS.colors.blaze}
-              stroke={DESIGN_TOKENS.colors.ink}
+              fill={COLOR_VARS.blaze}
+              stroke={COLOR_VARS.outline}
               strokeWidth="2.4"
               strokeLinejoin="round"
             />
             <polygon
               points="32,4 14,54 32,42"
-              fill={DESIGN_TOKENS.colors.gold}
-              stroke={DESIGN_TOKENS.colors.ink}
+              fill={COLOR_VARS.gold}
+              stroke={COLOR_VARS.outline}
               strokeWidth="2.4"
               strokeLinejoin="round"
             />

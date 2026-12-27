@@ -138,8 +138,10 @@ test.describe('Loota Mobile Web AR', () => {
     await expect(page.getByTestId('ar-join-screen')).toBeVisible();
 
     // Validation check: short phone should show error
+    await page.getByTestId('hunt-welcome-continue').click();
     await page.getByTestId('ar-join-name').fill('Scout');
     await page.getByTestId('ar-join-phone').fill('555');
+    await page.getByTestId('ar-join-options').locator('summary').click();
     await page.getByTestId('ar-join-sim-btn').click();
     await expect(page.getByTestId('ar-join-error')).toBeVisible();
 
@@ -808,6 +810,7 @@ test.describe('Loota Mobile Web AR', () => {
     await page.goto(`/hunt/${mockHuntId}/play`);
     await expect(page.getByTestId('ar-join-screen')).toBeVisible();
 
+    await page.getByTestId('hunt-welcome-continue').click();
     await page.getByTestId('ar-join-name').fill('Walker');
     await page.getByTestId('ar-join-phone').fill('5559876543');
     await page.getByTestId('ar-join-live-btn').click();
@@ -1228,6 +1231,7 @@ test.describe('Loota Mobile Web AR', () => {
 
     await page.goto(`/hunt/${mockHuntId}/play`);
     await expect(page.getByTestId('ar-join-screen')).toBeVisible();
+    await page.getByTestId('hunt-welcome-continue').click();
     await page.getByTestId('ar-join-name').fill('Sleeper');
     await page.getByTestId('ar-join-phone').fill('5552223333');
     await page.getByTestId('ar-join-live-btn').click();
@@ -1660,6 +1664,7 @@ test.describe('Loota Mobile Web AR', () => {
     expect(preTapCalls).toEqual([]);
 
     // 2. Tap Join while GPS is initially blocked -> verify ALL permission calls ran synchronously inside the user gesture!
+    await page.getByTestId('hunt-welcome-continue').click();
     await page.getByTestId('ar-join-name').fill('IndoorTester');
     await page.getByTestId('ar-join-phone').fill('5554447777');
     await page.getByTestId('ar-join-live-btn').click();
@@ -2006,6 +2011,7 @@ test.describe('Loota Mobile Web AR', () => {
     );
 
     await page.goto(`/hunt/${mockHuntId}/play`);
+    await page.getByTestId('hunt-welcome-continue').click();
     await page.getByTestId('ar-join-name').fill('WestWalker');
     await page.getByTestId('ar-join-phone').fill('5558889999');
     await page.getByTestId('ar-join-live-btn').click();
@@ -2406,6 +2412,7 @@ test.describe('Loota Mobile Web AR', () => {
     );
 
     await page.goto(`/hunt/${mockHuntId}/play`);
+    await page.getByTestId('hunt-welcome-continue').click();
     await page.getByTestId('ar-join-name').fill('HorizonScout');
     await page.getByTestId('ar-join-phone').fill('5552223333');
     await page.getByTestId('ar-join-live-btn').click();
@@ -2799,6 +2806,7 @@ test.describe('Loota Mobile Web AR', () => {
     );
 
     await page.goto(`/hunt/${mockHuntId}/play`);
+    await page.getByTestId('hunt-welcome-continue').click();
     await page.getByTestId('ar-join-name').fill('NightScout');
     await page.getByTestId('ar-join-phone').fill('5554443333');
     await page.getByTestId('ar-join-live-btn').click();
@@ -3120,6 +3128,7 @@ test.describe('Loota Mobile Web AR', () => {
 
     // Resize to standard iPhone SE/mini portrait (375x667) and enter AR
     await page.setViewportSize({ width: 375, height: 667 });
+    await page.getByTestId('hunt-welcome-continue').click();
     await page.getByTestId('ar-join-name').fill('SafariHunter');
     await page.getByTestId('ar-join-phone').fill('5558881111');
     await page.getByTestId('ar-join-live-btn').click();

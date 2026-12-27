@@ -1,5 +1,7 @@
 import type { HuntData, PinData, PrizeTier } from '@/types/hunt';
 
+export const HOST_NOTE_MAX_LENGTH = 500;
+
 export const PRIZE_TIER_LABELS: Record<PrizeTier, string> = {
   FOR_FUN: 'No Loota-verified prize',
   HOST_SUPPLIED: 'Host-Supplied (Unverified)',

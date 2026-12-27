@@ -232,6 +232,23 @@ test('a waiting hunt hides its loot and refuses collects until the host starts i
   expect((await collect(request, h.id, live.pins[0].id, userId)).status()).toBe(200);
 });
 
+test('the host note reaches players and is limited to 500 characters', async ({ request }) => {
+  const pins = [{ distanceFt: 5, directionStr: 'N' }];
+  const view = async (id: string) => (await request.get(`/api/client/hunts/${id}`)).json();
+  expect((await view((await hunt(request, pins, { hostNote: '  Meet at the oak.\nBring water.  ' })).id)).hostNote).toBe(
+    'Meet at the oak.\nBring water.'
+  );
+  expect((await view((await hunt(request, pins)).id)).hostNote).toBeNull();
+
+  for (const hostNote of ['x'.repeat(501), 42]) {
+    const creatorId = randomUUID();
+    const res = await request.post('/api/hunts', {
+      data: { type: 'proximity', creatorId, creatorPhone: creatorId, creatorEmail: `${creatorId}@example.test`, pins, hostNote },
+    });
+    expect(res.status()).toBe(400);
+  }
+});
+
 test('a scheduled hunt opens by itself and rejects bad start times', async ({ request }) => {
   const pins = [{ distanceFt: 5, directionStr: 'N' }];
   const soon = new Date(Date.now() + 4000).toISOString();
@@ -259,8 +276,10 @@ test('players wait in the lobby until looting commences', async ({ page, request
     creatorId: 'a1b2c3d4-e5f6-7890-1234-000000000001', // the web studio's host ID
   });
   await page.goto(`/hunt/${h.id}/play`);
+  await page.getByTestId('hunt-welcome-continue').click();
   await page.getByTestId('ar-join-name').fill('Lobby Player');
   await page.locator('input[type="tel"]').fill(`555${String(Date.now()).slice(-7)}`);
+  await page.getByTestId('ar-join-options').locator('summary').click();
   await page.getByTestId('ar-join-sim-btn').click();
   await expect(page.getByTestId('ar-lobby')).toContainText('Waiting for the host');
 
@@ -293,6 +312,7 @@ test('the host can move, add and remove pins only before the start', async ({ pa
 
   // Through the screen: move the card, remove the old coin, add a new one.
   await page.goto(`/hunt/${h.id}`);
+  await page.getByRole('button', { name: 'Look around first' }).click();
   await page.getByLabel('Admin key to start').fill(process.env.ADMIN_ACCESS_KEY ?? '');
   await page.getByRole('button', { name: 'Edit Pins' }).click();
   const editor = page.getByTestId('pin-editor');
@@ -342,6 +362,7 @@ test('studio publishes a gift card hunt and the player sees the code on collect'
 
   await page.locator('#hunt-name').fill('UI Prize Hunt');
   await page.locator('#user-name').fill('Host');
+  await page.locator('#host-note').fill('Good luck, everyone!');
   await page.getByRole('button', { name: /Winner Contact/ }).click();
   const contact = page.getByRole('button', { name: 'Custom' });
   if (await contact.isVisible()) await contact.click();
@@ -354,7 +375,10 @@ test('studio publishes a gift card hunt and the player sees the code on collect'
 
   const created = page.waitForResponse((r) => r.url().endsWith('/api/hunts') && r.request().method() === 'POST');
   await page.getByRole('button', { name: 'Drop Hunt Live' }).click();
-  expect((await created).status()).toBe(201);
+  const published = await created;
+  expect(published.status()).toBe(201);
+  const { huntId } = await published.json();
+  expect((await (await request.get(`/api/client/hunts/${huntId}`)).json()).hostNote).toBe('Good luck, everyone!');
 
   // A pin placed straight ahead so the simulator can summon it without walking.
   const h = await hunt(request, [{ distanceFt: 10, directionStr: 'N', x: 0, y: 10, objectType: 'giftCard' }], {
@@ -363,8 +387,10 @@ test('studio publishes a gift card hunt and the player sees the code on collect'
   });
   await page.goto(`/hunt/${h.id}/play?mode=simulator`);
   await expect(page.getByTestId('ar-prize-tier')).toHaveText('Host-Supplied (Unverified)');
+  await page.getByTestId('hunt-welcome-continue').click();
   await page.getByTestId('ar-join-name').fill('Scout');
   await page.getByTestId('ar-join-phone').fill(unique.slice(-10));
+  await page.getByTestId('ar-join-options').locator('summary').click();
   await page.getByTestId('ar-join-sim-btn').click();
   await expect(page.getByTestId('ar-summon-button')).toBeVisible({ timeout: 10000 });
   await page.keyboard.down('Space');

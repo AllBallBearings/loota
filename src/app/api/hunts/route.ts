@@ -1,8 +1,9 @@
+import { HOST_NOTE_MAX_LENGTH } from '@/lib/loot';
 import { parseStartConfig } from '@/lib/huntStart';
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdminRequest } from '@/lib/adminAuth';
-import { HttpError, parsePrizeConfig } from '@/lib/prizes/rules';
+import { HttpError, parsePrizeConfig, text } from '@/lib/prizes/rules';
 
 /**
  * @swagger
@@ -173,6 +174,10 @@ export async function GET() {
  *               name:
  *                 type: string
  *                 description: Optional name for the hunt.
+ *               hostNote:
+ *                 type: string
+ *                 maxLength: 500
+ *                 description: Optional note shown to players when they join.
  *               type:
  *                 type: string
  *                 description: The type of the hunt (e.g., 'geolocation' or 'proximity').
@@ -265,6 +270,7 @@ export async function POST(request: NextRequest) {
 
     const config = parsePrizeConfig(body, pins, isAdminRequest(request));
     const start = parseStartConfig(body);
+    const hostNote = text(body.hostNote, 'Note to players', HOST_NOTE_MAX_LENGTH);
 
     // Ensure the creator user exists. If not, create a user with the provided name.
     // In a real application, creatorId would come from an authenticated session.
@@ -328,6 +334,7 @@ export async function POST(request: NextRequest) {
         ...start,
         collectionLimits: { create: config.limits },
         name: name || null,
+        hostNote,
         type: type,
         proximityRadiusFt: type === 'proximity' ? proximityRadiusValue : null,
         creatorPhone: creatorPhone,

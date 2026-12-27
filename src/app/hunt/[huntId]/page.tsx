@@ -11,6 +11,8 @@ import { LootLocationsList } from '@/components/LootLocationsList';
 import { UniversalLinkGenerator } from '@/components/UniversalLinkGenerator';
 import { JoinHuntButton } from '@/components/JoinHuntButton';
 import { StartCountdown } from '@/components/StartCountdown';
+import { HuntWelcomeModal } from '@/components/HuntWelcomeModal';
+import { hasSeenIntro, markIntroSeen } from '@/lib/huntIntro';
 import { PinEditor } from '@/components/PinEditor';
 import { Icons } from '@/components/Icons';
 import { TopBar } from '@/components/AppShell';
@@ -39,6 +41,13 @@ export default function HuntViewerPage() {
   const [confirmAction, setConfirmAction] = useState<'resetLoot' | 'clearLooters' | 'endHunt' | null>(null);
   const [adminKey, setAdminKey] = useState('');
   const [editingPins, setEditingPins] = useState(false);
+
+  const [introOpen, setIntroOpen] = useState(false);
+  useEffect(() => setIntroOpen(!hasSeenIntro(huntId)), [huntId]);
+  const closeIntro = useCallback(() => {
+    markIntroSeen(huntId);
+    setIntroOpen(false);
+  }, [huntId]);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
@@ -279,7 +288,7 @@ export default function HuntViewerPage() {
   const hasGiftCards = hunt.pins.some((p) => p.objectType === 'giftCard');
 
   return (
-    <div className="app app--locked">
+    <div className={`app app--locked ${allLootCollected ? '' : 'app--playable'}`}>
       <TopBar
         centerSlot={
           allLootCollected ? (
@@ -397,13 +406,18 @@ export default function HuntViewerPage() {
           {!allLootCollected && (
             <Link
               href={`/hunt/${hunt.id}/play`}
-              className="btn btn--primary btn--sm"
+              className="btn btn--primary btn--play"
               data-testid="play-in-ar-link"
             >
-              <Icons.Lightning size={15} weight="fill" />
+              <Icons.Lightning size={26} weight="fill" />
               Play in AR
             </Link>
           )}
+
+          <button type="button" className="btn btn--subtle btn--sm" onClick={() => setIntroOpen(true)}>
+            <Icons.Help size={15} />
+            How to Play
+          </button>
 
           {!hasUserJoined && !isHuntCreator && (
             <JoinHuntButton
@@ -567,7 +581,7 @@ export default function HuntViewerPage() {
                       fontWeight: 800,
                       letterSpacing: '0.12em',
                       textTransform: 'uppercase',
-                      color: '#7C5200',
+                      color: 'var(--gold-text)',
                     }}
                   >
                     Hunt Complete
@@ -881,6 +895,24 @@ export default function HuntViewerPage() {
           </aside>
         )}
       </main>
+
+      {introOpen && !allLootCollected && (
+        <HuntWelcomeModal
+          hunt={hunt}
+          onClose={closeIntro}
+          action={
+            <>
+              <Link href={`/hunt/${hunt.id}/play`} className="btn btn--primary btn--play welcome__cta" onClick={closeIntro}>
+                <Icons.Lightning size={24} weight="fill" />
+                Play in AR
+              </Link>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={closeIntro}>
+                Look around first
+              </button>
+            </>
+          }
+        />
+      )}
 
       {/* Tactile In-App Confirmation Modal (replaces window.confirm) */}
       <ConfirmModal

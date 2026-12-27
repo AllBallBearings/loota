@@ -80,7 +80,7 @@ export const JoinHuntButton: React.FC<JoinHuntButtonProps> = ({
     >
       {isJoining ? (
         <>
-          <span className="spinner" style={{ width: 15, height: 15, borderTopColor: '#FFFDF8' }} />
+          <span className="spinner" style={{ width: 15, height: 15, borderTopColor: 'var(--on-accent)' }} />
           <span>Joining…</span>
         </>
       ) : (

@@ -18,7 +18,7 @@ export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({
   return (
     <div
       className="absolute inset-0 z-30 flex items-center justify-center"
-      style={{ background: 'rgba(243, 239, 227, 0.86)', backdropFilter: 'blur(4px)' }}
+      style={{ background: 'rgb(var(--surface-rgb) / 0.86)', backdropFilter: 'blur(4px)' }}
     >
       <div
         className="flex flex-col items-center gap-2.5 text-center"

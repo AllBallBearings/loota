@@ -51,6 +51,12 @@ import {
   List,
   SpeakerHigh,
   SpeakerSlash,
+  Sun,
+  Moon,
+  Camera,
+  DeviceMobile,
+  GearSix,
+  Question,
 } from 'phosphor-react';
 
 type IconComponent = React.FC<IconProps>;
@@ -120,6 +126,12 @@ export const Icons = {
   Menu: withDefaults(List),
   VolumeOn: withDefaults(SpeakerHigh),
   VolumeOff: withDefaults(SpeakerSlash),
+  Sun: withDefaults(Sun),
+  Moon: withDefaults(Moon),
+  Camera: withDefaults(Camera),
+  Motion: withDefaults(DeviceMobile),
+  Settings: withDefaults(GearSix),
+  Help: withDefaults(Question),
 };
 
 export type { IconProps } from 'phosphor-react';

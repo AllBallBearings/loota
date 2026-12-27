@@ -2,6 +2,8 @@
 
 import React, { useEffect, useRef, useState, useCallback, useImperativeHandle, forwardRef } from 'react';
 import Script from 'next/script';
+import { useTheme } from './ThemeToggle';
+import { getTheme } from '@/lib/theme';
 
 declare global {
   interface Window {
@@ -44,40 +46,54 @@ interface MapComponentProps {
 
 const GOOGLE_MAPS_API_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || '';
 
-// Sunlit Outdoor Adventure basemap — Pokemon GO / National Park topo energy
-// with crisp house and building footprints enabled for accurate pin drops.
-const ADVENTURE_MAP_STYLE: google.maps.MapTypeStyle[] = [
-  { elementType: 'geometry', stylers: [{ color: '#f2eee2' }] },
-  { elementType: 'labels.text.stroke', stylers: [{ color: '#fbf8f0' }, { weight: 3 }] },
-  { elementType: 'labels.text.fill', stylers: [{ color: '#243b2e' }] },
-  { featureType: 'administrative.locality', elementType: 'labels.text.fill', stylers: [{ color: '#16261d' }] },
+const LIGHT_MAP = {
+  ground: '#e6f0ff', halo: '#ffffff', text: '#36446f', place: '#14204a',
+  park: '#a5e88c', parkText: '#0b6e38', natural: '#cdf3d3',
+  building: '#c7d7f5', buildingEdge: '#6f86bd',
+  road: '#ffffff', roadEdge: '#b9ccee', roadText: '#4b5b88',
+  highway: '#ffd447', highwayEdge: '#e0a100', highwayText: '#6e4700',
+  transit: '#b4c4e6', water: '#5fbcff', waterText: '#0d4391',
+};
+
+const DARK_MAP: typeof LIGHT_MAP = {
+  ground: '#16204c', halo: '#0d1433', text: '#c6d0f2', place: '#f3f6ff',
+  park: '#17513f', parkText: '#6de9a6', natural: '#17403f',
+  building: '#25326e', buildingEdge: '#5566b3',
+  road: '#40519b', roadEdge: '#0d1433', roadText: '#dbe3ff',
+  highway: '#a87c10', highwayEdge: '#0d1433', highwayText: '#ffe07f',
+  transit: '#33417f', water: '#0c4a9e', waterText: '#95c4ff',
+};
+
+// Bright basemap with house and building footprints for accurate pin drops.
+const buildMapStyle = (c: typeof LIGHT_MAP): google.maps.MapTypeStyle[] => [
+  { elementType: 'geometry', stylers: [{ color: c.ground }] },
+  { elementType: 'labels.text.stroke', stylers: [{ color: c.halo }, { weight: 3 }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: c.text }] },
+  { featureType: 'administrative.locality', elementType: 'labels.text.fill', stylers: [{ color: c.place }] },
   { featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] },
-  { featureType: 'poi.park', elementType: 'geometry', stylers: [{ color: '#bde6a3' }] },
-  { featureType: 'poi.park', elementType: 'labels.text.fill', stylers: [{ color: '#1d5e35' }] },
-  { featureType: 'landscape.natural', elementType: 'geometry', stylers: [{ color: '#e5efd9' }] },
+  { featureType: 'poi.park', elementType: 'geometry', stylers: [{ color: c.park }] },
+  { featureType: 'poi.park', elementType: 'labels.text.fill', stylers: [{ color: c.parkText }] },
+  { featureType: 'landscape.natural', elementType: 'geometry', stylers: [{ color: c.natural }] },
   // Explicit house & building footprints + outlines (visible at neighborhood zoom levels)
-  {
-    featureType: 'landscape.man_made',
-    elementType: 'geometry.fill',
-    stylers: [{ visibility: 'on' }, { color: '#dfd6c0' }],
-  },
+  { featureType: 'landscape.man_made', elementType: 'geometry.fill', stylers: [{ visibility: 'on' }, { color: c.building }] },
   {
     featureType: 'landscape.man_made',
     elementType: 'geometry.stroke',
-    stylers: [{ visibility: 'on' }, { color: '#8a7e64' }, { weight: 1.6 }],
+    stylers: [{ visibility: 'on' }, { color: c.buildingEdge }, { weight: 1.6 }],
   },
-  { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#ffffff' }] },
-  { featureType: 'road', elementType: 'geometry.stroke', stylers: [{ color: '#ded6c1' }] },
-  { featureType: 'road', elementType: 'labels.text.fill', stylers: [{ color: '#4c6356' }] },
-  { featureType: 'road.arterial', elementType: 'geometry', stylers: [{ color: '#fffdf7' }] },
-  { featureType: 'road.highway', elementType: 'geometry', stylers: [{ color: '#ffe082' }] },
-  { featureType: 'road.highway', elementType: 'geometry.stroke', stylers: [{ color: '#e0b443' }] },
-  { featureType: 'road.highway', elementType: 'labels.text.fill', stylers: [{ color: '#6b4600' }] },
+  { featureType: 'road', elementType: 'geometry', stylers: [{ color: c.road }] },
+  { featureType: 'road', elementType: 'geometry.stroke', stylers: [{ color: c.roadEdge }] },
+  { featureType: 'road', elementType: 'labels.text.fill', stylers: [{ color: c.roadText }] },
+  { featureType: 'road.highway', elementType: 'geometry', stylers: [{ color: c.highway }] },
+  { featureType: 'road.highway', elementType: 'geometry.stroke', stylers: [{ color: c.highwayEdge }] },
+  { featureType: 'road.highway', elementType: 'labels.text.fill', stylers: [{ color: c.highwayText }] },
   { featureType: 'transit', elementType: 'labels', stylers: [{ visibility: 'off' }] },
-  { featureType: 'transit.line', elementType: 'geometry', stylers: [{ color: '#d7cfb8' }] },
-  { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#8ad2f5' }] },
-  { featureType: 'water', elementType: 'labels.text.fill', stylers: [{ color: '#135ca1' }] },
+  { featureType: 'transit.line', elementType: 'geometry', stylers: [{ color: c.transit }] },
+  { featureType: 'water', elementType: 'geometry', stylers: [{ color: c.water }] },
+  { featureType: 'water', elementType: 'labels.text.fill', stylers: [{ color: c.waterText }] },
 ];
+
+const MAP_STYLES = { light: buildMapStyle(LIGHT_MAP), dark: buildMapStyle(DARK_MAP) };
 
 const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
   {
@@ -91,6 +107,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
   },
   ref
 ) => {
+  const theme = useTheme();
   const mapRef = useRef<google.maps.Map | null>(null);
   const infoWindowRef = useRef<google.maps.InfoWindow | null>(null);
   const [mapReady, setMapReady] = useState(false);
@@ -121,20 +138,20 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
         : window.google.maps.MapTypeId.ROADMAP;
     mapRef.current.setMapTypeId(targetType);
     mapRef.current.setOptions({
-      styles: mapView === 'satellite' ? null : ADVENTURE_MAP_STYLE,
+      styles: mapView === 'satellite' ? null : MAP_STYLES[theme],
       tilt: 0,
     });
-  }, [mapView]);
+  }, [mapView, theme]);
 
   const createPinIcon = useCallback((isCollected: boolean, isHighlighted: boolean, objectType?: string) => {
     const isGift = objectType === 'giftCard';
     const fillColor = isCollected
-      ? '#18A957' // Meadow Emerald for claimed
+      ? '#12B25A' // Meadow Emerald for claimed
       : isGift
         ? '#8B5CF6' // Epic Purple for gift cards
         : '#FFC21A'; // Treasure Gold for coins
 
-    const defaultStroke = mapView === 'satellite' ? '#FFFDF8' : '#16261D';
+    const defaultStroke = mapView === 'satellite' || theme === 'dark' ? '#FFFFFF' : '#14204A';
     const strokeColor = isHighlighted ? '#FF5428' : defaultStroke;
     const strokeWeight = isHighlighted ? 4 : 2.5;
     const mult = isHighlighted ? 1.25 : 1;
@@ -176,7 +193,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
       scale: 10.5 * mult,
       anchor: new google.maps.Point(0, 0),
     };
-  }, [mapView]);
+  }, [mapView, theme]);
 
   const fitMapToMarkers = useCallback((markers: MapMarker[]) => {
     if (!mapRef.current || !window.google || markers.length === 0) return;
@@ -247,9 +264,9 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
           title: 'Your current GPS location',
           icon: {
             path: window.google.maps.SymbolPath.CIRCLE,
-            fillColor: '#1E88E5',
+            fillColor: '#1F6FF2',
             fillOpacity: 1,
-            strokeColor: '#FFFDF8',
+            strokeColor: '#FFFFFF',
             strokeWeight: 3,
             scale: 7.5,
           },
@@ -267,9 +284,9 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
             center: { lat: pos.lat, lng: pos.lng },
             radius: radiusMeters,
             clickable: false,
-            fillColor: '#1E88E5',
+            fillColor: '#1F6FF2',
             fillOpacity: 0.14,
-            strokeColor: '#1E88E5',
+            strokeColor: '#1F6FF2',
             strokeOpacity: 0.38,
             strokeWeight: 1.5,
             zIndex: 1,
@@ -380,8 +397,8 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
         mapTypeControl: false,
         fullscreenControl: false,
         clickableIcons: false,
-        backgroundColor: '#f2eee2',
-        styles: initialIsSat ? null : ADVENTURE_MAP_STYLE,
+        backgroundColor: getTheme() === 'dark' ? DARK_MAP.ground : LIGHT_MAP.ground,
+        styles: initialIsSat ? null : MAP_STYLES[getTheme()],
       });
 
       infoWindowRef.current = new window.google.maps.InfoWindow();
@@ -471,16 +488,16 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
       const isCollected = Boolean(data?.isCollected);
       const isGift = data?.objectType === 'giftCard';
 
-      const pillBg = isCollected ? '#DCF7E7' : isGift ? '#EDE7FE' : '#FFF4CC';
-      const pillInk = isCollected ? '#0F7A3E' : isGift ? '#6232D6' : '#7C5200';
-      const pillBorder = isCollected ? '#18A957' : isGift ? '#8B5CF6' : '#C48700';
+      const pillBg = isCollected ? 'var(--meadow-soft)' : isGift ? 'var(--epic-soft)' : 'var(--gold-soft)';
+      const pillInk = isCollected ? 'var(--meadow-dark)' : isGift ? 'var(--epic-dark)' : 'var(--gold-text)';
+      const pillBorder = isCollected ? 'var(--meadow)' : isGift ? 'var(--epic)' : 'var(--gold-dark)';
 
       const content = `
         <div style="
           padding: 12px 2px 4px;
           font-family: var(--font-ui, system-ui, sans-serif);
           min-width: 230px;
-          color: #16261D;
+          color: var(--ink);
         ">
           <div style="
             display: flex;
@@ -491,7 +508,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
           ">
             <h3 style="
               margin: 0;
-              color: #16261D;
+              color: var(--ink);
               font-family: var(--font-display, system-ui, sans-serif);
               font-size: 15px;
               font-weight: 800;
@@ -511,15 +528,15 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
           </div>
 
           <div style="
-            color: #31493B;
+            color: var(--ink-2);
             font-family: var(--font-data, monospace);
             font-size: 11.5px;
             font-weight: 600;
             line-height: 1.55;
             padding: 8px 10px;
             border-radius: 8px;
-            background: #F3EFE3;
-            border: 1.5px solid rgba(22, 38, 29, 0.14);
+            background: var(--surface-alt);
+            border: 1.5px solid var(--line);
           ">
             ${description}
           </div>
@@ -650,7 +667,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
         style={{
           width: '100%',
           height: '100%',
-          backgroundColor: '#f2eee2',
+          backgroundColor: 'var(--surface-alt)',
         }}
       >
         <div
@@ -658,7 +675,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
             height: '100%',
             display: 'grid',
             placeItems: 'center',
-            color: '#5B7365',
+            color: 'var(--ink-3)',
             fontWeight: 700,
             fontSize: '0.88rem',
           }}

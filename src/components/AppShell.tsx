@@ -3,6 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { LootaLogoMark } from './LootaLogo';
+import { ThemeToggle } from './ThemeToggle';
 
 const NAV = [
   { href: '/', label: 'Drop Studio' },
@@ -68,6 +69,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </>
       )}
     </nav>
+    <ThemeToggle />
   </header>
 );
 

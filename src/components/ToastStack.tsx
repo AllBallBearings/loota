@@ -25,7 +25,7 @@ export const ToastStack: React.FC<ToastStackProps> = ({ toasts, onDismiss }) => 
           className={`toast ${toast.tone ? `toast--${toast.tone}` : ''}`}
         >
           {toast.tone === 'ok' && <Icons.Check size={18} weight="fill" style={{ color: 'var(--meadow-dark)', flexShrink: 0 }} />}
-          {toast.tone === 'warn' && <Icons.Warning size={18} weight="fill" style={{ color: '#9A6500', flexShrink: 0 }} />}
+          {toast.tone === 'warn' && <Icons.Warning size={18} weight="fill" style={{ color: 'var(--gold-text)', flexShrink: 0 }} />}
           {toast.tone === 'danger' && <Icons.Close size={18} weight="fill" style={{ color: 'var(--danger)', flexShrink: 0 }} />}
           {(!toast.tone || toast.tone === 'info') && <Icons.Sparkle size={18} weight="fill" style={{ color: 'var(--blaze)', flexShrink: 0 }} />}
           <span style={{ flex: 1 }}>{toast.message}</span>
@@ -97,7 +97,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                 borderRadius: 11,
                 border: '2px solid var(--outline)',
                 background: danger ? 'var(--danger-soft)' : 'var(--gold-soft)',
-                color: danger ? 'var(--danger-dark)' : '#7C5200',
+                color: danger ? 'var(--danger-dark)' : 'var(--gold-text)',
                 display: 'grid',
                 placeItems: 'center',
                 flexShrink: 0,

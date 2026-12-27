@@ -37,7 +37,7 @@ function positiveInt(value: unknown, label: string, max = 1000): number {
   return value;
 }
 
-function text(value: unknown, label: string, max: number): string | undefined {
+export function text(value: unknown, label: string, max: number): string | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   if (typeof value !== 'string' || value.length > max) throw bad(`${label} is invalid`);
   return value.trim() || undefined;

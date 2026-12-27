@@ -94,7 +94,7 @@ export class SimulatorProvider implements ARTrackingProvider {
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xdceeff); // Trailhead Compass Sky Soft
-    scene.fog = new THREE.Fog(0xeef6e8, 35, 160);
+    scene.fog = new THREE.Fog(0xdcefff, 35, 160);
     this.scene = scene;
 
     this.buildTrailheadParkBackdrop(scene);
@@ -164,7 +164,7 @@ export class SimulatorProvider implements ARTrackingProvider {
     const ground = new THREE.Mesh(
       new THREE.CircleGeometry(180, 64),
       new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0xcde8b8),
+        color: new THREE.Color(0x8fe07a),
         roughness: 0.92,
         metalness: 0.0,
       })

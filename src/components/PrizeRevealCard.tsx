@@ -22,8 +22,8 @@ export function PrizeRevealCard({ prize }: { prize: ClaimedPrize }) {
     <div
       data-testid="prize-reveal-card"
       style={{
-        background: 'var(--surface, #fffdf8)',
-        color: 'var(--ink, #1c1a17)',
+        background: 'var(--surface)',
+        color: 'var(--ink)',
         border: '2px solid currentColor',
         borderRadius: 16,
         padding: 14,

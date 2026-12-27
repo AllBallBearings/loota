@@ -51,6 +51,10 @@ function summarizePrizes(rows: PrizeRow[]) {
  *                 name:
  *                   type: string
  *                   description: Optional name for the hunt
+ *                 hostNote:
+ *                   type: string
+ *                   nullable: true
+ *                   description: Note from the host, shown to players when they join
  *                 type:
  *                   type: string
  *                 proximityRadiusFt:
@@ -190,6 +194,7 @@ export async function GET(
       select: {
         id: true,
         name: true,
+        hostNote: true,
         type: true,
         proximityRadiusFt: true,
         createdAt: true,

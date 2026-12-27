@@ -181,7 +181,7 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
                     className={`manifest-row__idx ${isGift ? 'manifest-row__idx--gift' : ''}`}
                     style={
                       collected
-                        ? { background: 'var(--meadow)', color: '#FFFDF8' }
+                        ? { background: 'var(--meadow)', color: 'var(--on-accent)' }
                         : undefined
                     }
                   >

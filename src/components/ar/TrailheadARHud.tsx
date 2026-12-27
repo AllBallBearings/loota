@@ -8,7 +8,7 @@
 
 import React, { useState } from 'react';
 import { Icons } from '@/components/Icons';
-import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS, type CoinStyle } from '@/lib/ar/experienceConfig';
+import { AR_GAMEPLAY_CONFIG, COLOR_VARS, type CoinStyle } from '@/lib/ar/experienceConfig';
 import { degreesToRadians, formatDistanceFeet } from '@/lib/ar/geoMath';
 import type {
   ARPinAnchorState,
@@ -184,7 +184,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
       {telemetry?.pocketSleeping && !cameraFrozen && (
         <div className="ar-pocket-veil" role="status" data-testid="ar-pocket-saver-veil">
           <div className="ar-pocket-veil__badge">
-            <Icons.Lightning size={22} weight="fill" color={DESIGN_TOKENS.colors.meadowBright} />
+            <Icons.Lightning size={22} weight="fill" color={COLOR_VARS.meadowBright} />
             <strong>Pocket Saver Active</strong>
             <span>Raise your phone or tap anywhere to resume AR</span>
           </div>
@@ -315,13 +315,13 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   fontWeight: 800,
                   background:
                     telemetry?.gpsStatus === 'denied'
-                      ? DESIGN_TOKENS.colors.dangerSoft
-                      : DESIGN_TOKENS.colors.goldSoft,
+                      ? COLOR_VARS.dangerSoft
+                      : COLOR_VARS.goldSoft,
                   color:
                     telemetry?.gpsStatus === 'denied'
-                      ? DESIGN_TOKENS.colors.dangerDark
-                      : DESIGN_TOKENS.colors.ink,
-                  border: `1.5px solid ${DESIGN_TOKENS.colors.ink}`,
+                      ? COLOR_VARS.dangerDark
+                      : COLOR_VARS.ink,
+                  border: `1.5px solid ${COLOR_VARS.outline}`,
                   borderRadius: 999,
                   padding: '3px 9px',
                   cursor: 'pointer',
@@ -359,8 +359,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                       cx={northX}
                       cy={northY}
                       r="6.5"
-                      fill="rgba(22,38,29,0.82)"
-                      stroke="rgba(255,253,248,0.75)"
+                      fill="rgba(12,20,54,0.82)"
+                      stroke="rgba(255,255,255,0.75)"
                       strokeWidth="1.2"
                     />
                     <text
@@ -369,7 +369,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                       textAnchor="middle"
                       fontSize="8"
                       fontWeight="900"
-                      fill={DESIGN_TOKENS.colors.blazeBright}
+                      fill={COLOR_VARS.blazeBright}
                       fontFamily="var(--font-jetbrains-mono, monospace)"
                     >
                       N
@@ -387,8 +387,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                       const cy = 50 - ((fwdMeters * clampScale) / radarMaxRange) * 40;
                       const fill =
                         a.objectType === 'giftCard'
-                          ? DESIGN_TOKENS.colors.epicBright
-                          : DESIGN_TOKENS.colors.gold;
+                          ? COLOR_VARS.epicBright
+                          : COLOR_VARS.gold;
                       return (
                         <circle
                           key={a.pinId}
@@ -397,7 +397,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                           cy={cy}
                           r={a.pinId === telemetry.focusedPinId ? 5.5 : 4.2}
                           fill={fill}
-                          stroke={DESIGN_TOKENS.colors.ink}
+                          stroke={COLOR_VARS.outline}
                           strokeWidth="1.5"
                         />
                       );
@@ -408,8 +408,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                       cx="50"
                       cy="50"
                       r="4.8"
-                      fill={DESIGN_TOKENS.colors.blaze}
-                      stroke={DESIGN_TOKENS.colors.surface}
+                      fill={COLOR_VARS.blaze}
+                      stroke={COLOR_VARS.onAccent}
                       strokeWidth="2"
                     />
                   </svg>
@@ -427,7 +427,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               {isFocused ? (
                 <div className="ar-summon-wrap">
                   <div className="ar-distance-badge" data-testid="ar-focus-badge">
-                    <Icons.Target size={14} weight="fill" color={DESIGN_TOKENS.colors.blaze} />
+                    <Icons.Target size={14} weight="fill" color={COLOR_VARS.blaze} />
                     <span>
                       {focusedAnchor?.objectType === 'giftCard' ? 'Epic Card' : 'Gold Coin'} ·{' '}
                       {telemetry?.focusedDistanceMeters !== null &&
@@ -455,7 +455,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                         cy="64"
                         r="58"
                         fill="none"
-                        stroke="rgba(255,253,248,0.28)"
+                        stroke="rgba(255,255,255,0.28)"
                         strokeWidth="6"
                       />
                       <circle
@@ -463,7 +463,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                         cy="64"
                         r="58"
                         fill="none"
-                        stroke={DESIGN_TOKENS.colors.goldBright}
+                        stroke={COLOR_VARS.goldBright}
                         strokeWidth="6"
                         strokeLinecap="round"
                         strokeDasharray={ringCircumference}
@@ -494,14 +494,14 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                         cursor: 'pointer',
                         background:
                           telemetry.gpsStatus === 'denied' || telemetry.gpsStatus === 'coarse'
-                            ? DESIGN_TOKENS.colors.goldSoft
-                            : DESIGN_TOKENS.colors.surface,
+                            ? COLOR_VARS.goldSoft
+                            : COLOR_VARS.surface,
                       }}
                       onClick={() => void handleSyncMap()}
                       disabled={realigning}
                       data-testid="ar-enable-gps-btn"
                     >
-                      <Icons.Locate size={14} weight="fill" color={DESIGN_TOKENS.colors.blaze} />
+                      <Icons.Locate size={14} weight="fill" color={COLOR_VARS.blaze} />
                       <span>
                         {realigning
                           ? 'Requesting Location…'
@@ -518,8 +518,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                       style={{
                         background:
                           telemetry.horizonFocus.objectType === 'giftCard'
-                            ? DESIGN_TOKENS.colors.epicSoft
-                            : DESIGN_TOKENS.colors.goldSoft,
+                            ? COLOR_VARS.epicSoft
+                            : COLOR_VARS.goldSoft,
                       }}
                       data-testid="ar-horizon-focus-badge"
                     >
@@ -528,8 +528,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                         weight="fill"
                         color={
                           telemetry.horizonFocus.objectType === 'giftCard'
-                            ? DESIGN_TOKENS.colors.epic
-                            : DESIGN_TOKENS.colors.blaze
+                            ? COLOR_VARS.epic
+                            : COLOR_VARS.blaze
                         }
                       />
                       <span>
@@ -544,7 +544,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                     </div>
                   ) : (
                     <div className="ar-distance-badge">
-                      <Icons.Adventure size={14} weight="fill" color={DESIGN_TOKENS.colors.sky} />
+                      <Icons.Adventure size={14} weight="fill" color={COLOR_VARS.sky} />
                       <span>
                         {telemetry?.nearestDistanceMeters !== null &&
                         telemetry?.nearestDistanceMeters !== undefined
@@ -570,15 +570,15 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                         {/* Two-tone 3D Trailhead Arrow matching loota-mobile's Arrow3DShape */}
                         <polygon
                           points="32,4 50,54 32,42"
-                          fill={DESIGN_TOKENS.colors.blaze}
-                          stroke={DESIGN_TOKENS.colors.ink}
+                          fill={COLOR_VARS.blaze}
+                          stroke={COLOR_VARS.outline}
                           strokeWidth="2.4"
                           strokeLinejoin="round"
                         />
                         <polygon
                           points="32,4 14,54 32,42"
-                          fill={DESIGN_TOKENS.colors.gold}
-                          stroke={DESIGN_TOKENS.colors.ink}
+                          fill={COLOR_VARS.gold}
+                          stroke={COLOR_VARS.outline}
                           strokeWidth="2.4"
                           strokeLinejoin="round"
                         />
@@ -711,10 +711,10 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   fontFamily: 'var(--font-jetbrains-mono, monospace)',
                   fontWeight: 800,
                   background: hasManualOffset
-                    ? DESIGN_TOKENS.colors.goldSoft
-                    : DESIGN_TOKENS.colors.surfaceAlt,
-                  color: DESIGN_TOKENS.colors.ink,
-                  border: `1.5px solid ${DESIGN_TOKENS.colors.ink}`,
+                    ? COLOR_VARS.goldSoft
+                    : COLOR_VARS.surfaceAlt,
+                  color: COLOR_VARS.ink,
+                  border: `1.5px solid ${COLOR_VARS.outline}`,
                   borderRadius: 999,
                   padding: '3px 8px',
                 }}
@@ -742,7 +742,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
             >
               <span className="ar-menu-item__left">
                 <span className="ar-menu-item__icon">
-                  <Icons.Locate size={16} weight="bold" color={DESIGN_TOKENS.colors.blaze} />
+                  <Icons.Locate size={16} weight="bold" color={COLOR_VARS.blaze} />
                 </span>
                 <span className="ar-menu-item__text">
                   <span className="ar-menu-item__label">Recalibrate GPS &amp; Alignment</span>
@@ -774,7 +774,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               >
                 <span className="ar-menu-item__left">
                   <span className="ar-menu-item__icon">
-                    <Icons.Lightning size={16} weight="fill" color={DESIGN_TOKENS.colors.meadowDark} />
+                    <Icons.Lightning size={16} weight="fill" color={COLOR_VARS.meadowDark} />
                   </span>
                   <span className="ar-menu-item__text">
                     <span className="ar-menu-item__label">Walk Saver (Camera Off)</span>
@@ -885,7 +885,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               </button>
               <div>
                 <div className="ar-align-title">
-                  <Icons.Locate size={15} weight="bold" color={DESIGN_TOKENS.colors.blaze} />
+                  <Icons.Locate size={15} weight="bold" color={COLOR_VARS.blaze} />
                   <span>Align AR with Map</span>
                 </div>
                 <div className="ar-align-sub" data-testid="ar-gps-status-chip">
@@ -1011,7 +1011,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               style={{
                 margin: 0,
                 fontSize: 10.5,
-                color: DESIGN_TOKENS.colors.ink3,
+                color: COLOR_VARS.ink3,
                 lineHeight: 1.35,
               }}
             >
@@ -1063,7 +1063,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   fontFamily: 'var(--font-jetbrains-mono, monospace)',
                   fontSize: 11,
                   fontWeight: 800,
-                  color: DESIGN_TOKENS.colors.meadowDark,
+                  color: COLOR_VARS.meadowDark,
                 }}
               >
                 {telemetry?.fps ?? 0} FPS
@@ -1209,7 +1209,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
             style={{
               margin: '10px 0 0',
               fontSize: 10,
-              color: DESIGN_TOKENS.colors.ink3,
+              color: COLOR_VARS.ink3,
               lineHeight: 1.35,
             }}
           >
@@ -1240,7 +1240,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               style={{
                 margin: '0 0 16px',
                 fontSize: 13.5,
-                color: DESIGN_TOKENS.colors.ink2,
+                color: COLOR_VARS.ink2,
                 lineHeight: 1.45,
               }}
             >

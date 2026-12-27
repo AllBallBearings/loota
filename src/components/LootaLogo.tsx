@@ -21,7 +21,7 @@ export const LootaLogoMark: React.FC<LootaLogoProps> = ({ size = 34, className =
     aria-hidden="true"
   >
     {/* Tactile drop-shadow base */}
-    <rect x="3" y="5" width="38" height="38" rx="12" fill="#16261D" />
+    <rect x="3" y="5" width="38" height="38" rx="12" fill="#14204A" />
     {/* Main emerald-pine tile */}
     <rect
       x="3"
@@ -30,7 +30,7 @@ export const LootaLogoMark: React.FC<LootaLogoProps> = ({ size = 34, className =
       height="38"
       rx="12"
       fill="url(#lootaTileGrad)"
-      stroke="#16261D"
+      stroke="#14204A"
       strokeWidth="2.4"
     />
     {/* Subtle top bevel highlight */}
@@ -44,7 +44,7 @@ export const LootaLogoMark: React.FC<LootaLogoProps> = ({ size = 34, className =
     <path
       d="M22 8.5C15.65 8.5 10.5 13.55 10.5 19.75C10.5 26.7 19.3 33.4 21.18 34.75C21.67 35.1 22.33 35.1 22.82 34.75C24.7 33.4 33.5 26.7 33.5 19.75C33.5 13.55 28.35 8.5 22 8.5Z"
       fill="#FF5428"
-      stroke="#16261D"
+      stroke="#14204A"
       strokeWidth="2.2"
       strokeLinejoin="round"
     />
@@ -54,21 +54,21 @@ export const LootaLogoMark: React.FC<LootaLogoProps> = ({ size = 34, className =
       cy="19.5"
       r="7.4"
       fill="url(#lootaCoinGrad)"
-      stroke="#16261D"
+      stroke="#14204A"
       strokeWidth="2"
     />
     {/* 4-point Compass Star / Sparkle inside coin */}
     <path
       d="M22 14.3L23.5 18L27.2 19.5L23.5 21L22 24.7L20.5 21L16.8 19.5L20.5 18L22 14.3Z"
-      fill="#FFFDF8"
-      stroke="#16261D"
+      fill="#FFFFFF"
+      stroke="#14204A"
       strokeWidth="1.2"
       strokeLinejoin="round"
     />
     <defs>
       <linearGradient id="lootaTileGrad" x1="6" y1="3" x2="39" y2="39" gradientUnits="userSpaceOnUse">
-        <stop stopColor="#26C26B" />
-        <stop offset="1" stopColor="#128A48" />
+        <stop stopColor="#4C9BFF" />
+        <stop offset="1" stopColor="#1750C9" />
       </linearGradient>
       <linearGradient id="lootaCoinGrad" x1="16" y1="13" x2="28" y2="26" gradientUnits="userSpaceOnUse">
         <stop stopColor="#FFE566" />

@@ -17,7 +17,7 @@ import { CompassWalkView } from '@/components/ar/CompassWalkView';
 import { TrailheadARHud } from '@/components/ar/TrailheadARHud';
 import { useARViewportLock } from '@/components/ar/useARViewportLock';
 import { LootaAudioManager } from '@/lib/ar/audioAndHaptics';
-import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS, type CoinStyle } from '@/lib/ar/experienceConfig';
+import { AR_GAMEPLAY_CONFIG, COLOR_VARS, type CoinStyle } from '@/lib/ar/experienceConfig';
 import { offsetGpsByEastNorthMeters } from '@/lib/ar/geoMath';
 import {
   detectEnvironmentCapabilities,
@@ -266,7 +266,7 @@ export default function ARLabPage() {
                     fontSize: 10.5,
                     fontWeight: 800,
                     textTransform: 'uppercase',
-                    color: DESIGN_TOKENS.colors.ink3,
+                    color: COLOR_VARS.ink3,
                   }}
                 >
                   Phase 1 Tracking Bench
@@ -280,7 +280,7 @@ export default function ARLabPage() {
             </Link>
           </div>
 
-          <p style={{ margin: '0 0 14px', fontSize: 13.5, color: DESIGN_TOKENS.colors.ink2, lineHeight: 1.45 }}>
+          <p style={{ margin: '0 0 14px', fontSize: 13.5, color: COLOR_VARS.ink2, lineHeight: 1.45 }}>
             Benchmark <strong>8th Wall 6DoF SLAM</strong>, <strong>WebXR</strong>,{' '}
             <strong>Gyro Sensor Fusion</strong>, and the <strong>3D Simulator</strong> with live
             Trailhead Gold Coins &amp; Epic Gift Cards.

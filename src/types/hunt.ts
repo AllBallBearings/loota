@@ -59,6 +59,8 @@ export interface HuntParticipationData {
 export interface HuntData {
   id: string;
   name?: string;
+  /** Written by the host; shown to players when they join. */
+  hostNote?: string | null;
   type: 'geolocation' | 'proximity';
   proximityRadiusFt?: number;
   creator?: {

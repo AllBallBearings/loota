@@ -217,7 +217,7 @@ export const AdminWidgets: React.FC<AdminWidgetsProps> = ({ data, onQuickFilter 
                   padding: 0,
                   cursor: 'pointer',
                   fontWeight: 800,
-                  color: '#7C5200',
+                  color: 'var(--gold-text)',
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 4,

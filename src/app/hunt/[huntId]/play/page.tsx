@@ -21,8 +21,8 @@ export default function HuntPlayPage() {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            background: '#F3EFE3',
-            color: '#16261D',
+            background: 'var(--bg)',
+            color: 'var(--ink)',
             fontWeight: 800,
           }}
         >
