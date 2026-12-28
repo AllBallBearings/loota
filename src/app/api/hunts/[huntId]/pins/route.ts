@@ -107,6 +107,7 @@ export async function GET(request: NextRequest, { params }: Context) {
         type: hunt.type,
         prizeTier: hunt.prizeTier,
         proximityRadiusFt: hunt.proximityRadiusFt,
+        hideCardBrands: hunt.hideCardBrands,
         pins: hunt.pins.map((pin) => ({
           id: pin.id,
           lat: toNumber(pin.lat),
@@ -146,7 +147,7 @@ export async function GET(request: NextRequest, { params }: Context) {
  *     description: >
  *       Send the full pin list. Pins with an id are moved, others are added, missing ones are removed.
  *       Gift card pins accept cardBrand, prizeTitle and codes (codes replace the stored ones; omit to keep them).
- *       grandPrize accepts the same three fields.
+ *       grandPrize accepts the same three fields. hideCardBrands shows players a generic "Gift Card".
  *     responses:
  *       200:
  *         description: Saved.
@@ -217,6 +218,10 @@ export async function PUT(request: NextRequest, { params }: Context) {
             const cardBrand = objectType === 'giftCard' ? findCardBrand(pin.cardBrand)?.id ?? null : null;
             await tx.pin.create({ data: { ...data, huntId, objectType, cardBrand } });
           }
+        }
+
+        if (typeof body.hideCardBrands === 'boolean') {
+          await tx.hunt.update({ where: { id: huntId }, data: { hideCardBrands: body.hideCardBrands } });
         }
 
         if (body.grandPrize && typeof body.grandPrize === 'object') {

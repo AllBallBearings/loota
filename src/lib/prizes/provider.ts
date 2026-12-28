@@ -63,9 +63,12 @@ export async function releasePrizeTo(prize: Prize, winner: User) {
   // Private hunts hand out codes only once the hunt is over.
   const hunt = await prisma.hunt.findUniqueOrThrow({
     where: { id: prize.huntId },
-    select: { mode: true, isCompleted: true },
+    select: { mode: true, isCompleted: true, hideCardBrands: true },
   });
-  if (hunt.mode === 'PRIVATE_RACE' && !hunt.isCompleted) return { ...view, locked: true };
+  if (hunt.mode === 'PRIVATE_RACE' && !hunt.isCompleted) {
+    // In a surprise hunt the card type stays hidden until the code unlocks.
+    return { ...view, ...(hunt.hideCardBrands && { title: 'Gift Card', brand: null }), locked: true };
+  }
   const result = (await providers[prize.fulfillmentType]?.release(prize, winner)) ?? {
     status: 'FAILED' as const,
     errorMessage: 'Unsupported fulfillment type',

@@ -154,7 +154,7 @@ test.describe('Loota Mobile Web AR', () => {
     await page.getByTestId('ar-join-sim-btn').click();
     await expect(page.getByTestId('ar-active-stage')).toBeVisible();
 
-    // Epic Gift Card is 10 ft straight ahead — summon it to win!
+    // Gift Card is 10 ft straight ahead — summon it to win!
     await expect(page.getByTestId('ar-summon-button')).toBeVisible({ timeout: 8000 });
     await page.keyboard.down('Space');
     await expect(page.getByText(/Could not save loot/)).toBeVisible({ timeout: 10000 });
@@ -2086,7 +2086,7 @@ test.describe('Loota Mobile Web AR', () => {
     const metersPerDegLat = 110992;
     const metersPerDegLng = 88000;
 
-    // 1) Epic Gift Card at 480m (~0.30 mi) due North (0°)
+    // 1) Gift Card at 480m (~0.30 mi) due North (0°)
     // 2) Clustered Gold Coin right behind/beside it at 510m (~0.32 mi) N3°E (+26m E, +509m N)
     // 3) Off-center Gold Coin at 540m (~0.34 mi) N21°E (+193m E, +504m N — visible in periphery when facing North!)
     const context = await browser.newContext({
@@ -2433,9 +2433,9 @@ test.describe('Loota Mobile Web AR', () => {
     //  - All 3 quarter-mile+ pins (~480m–540m, beyond camera.far=400m!) render inside the frustum
     //    on the virtual horizon ring (~68–96m) at hilltop phone elevation (~9.88m), with NO literal horizon ring line!
     //  - Off-center pin (21° E) is a generic sparkle ONLY (visualVisible: false, glowVisible: false).
-    //  - Centered North Epic Card has a MUCH bigger glow + discernible miniature 3D model + HUD focus badge!
+    //  - Centered North Gift Card has a MUCH bigger glow + discernible miniature 3D model + HUD focus badge!
     await expect(page.getByTestId('ar-horizon-focus-badge')).toContainText(
-      /Epic Card · 0\.30 mi \(\+1 nearby\)/,
+      /Gift Card · 0\.30 mi \(\+1 nearby\)/,
       { timeout: 6000 }
     );
     await expect(page.getByTestId('ar-summon-button')).toBeHidden();
