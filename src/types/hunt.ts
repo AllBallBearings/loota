@@ -8,6 +8,8 @@ export interface PinData {
   x?: number;
   y?: number;
   objectType?: string; // Type of loot object (coin, giftCard, etc.)
+  /** Gift card brand id from `CARD_BRANDS`; unset means a generic card. */
+  cardBrand?: string | null;
   collectedByUserId?: string;
   collectedByUser?: {
     id: string;

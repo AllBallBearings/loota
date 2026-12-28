@@ -72,6 +72,7 @@ model Pin {
   collectedByUser   User?           @relation("CollectedPins", fields: [collectedByUserId], references: [id])
   hunt              Hunt            @relation(fields: [huntId], references: [id], onDelete: Cascade)
   maxCollections    Int?            @default(1)
+  cardBrand         String?
   collectedCount    Int             @default(0)
   collections       PinCollection[]
   prizes            Prize[]

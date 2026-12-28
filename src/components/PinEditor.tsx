@@ -2,20 +2,43 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import MapComponent, { MapComponentRef, MapMarker } from './MapComponent';
+import { CardBrandSelect } from './CardBrandSelect';
 import ProximityComponent, { ProximityComponentRef, ProximityMarkerData } from './ProximityComponent';
 
-type EditorPin = Partial<MapMarker> & Partial<ProximityMarkerData> & { hasPrize?: boolean };
+interface CardFields {
+  cardBrand?: string | null;
+  prizeTitle?: string;
+  codeCount?: number;
+  /** New codes typed by the host, one per line. */
+  newCodes?: string;
+}
+
+type EditorPin = Partial<MapMarker> & Partial<ProximityMarkerData> & CardFields & { hasPrize?: boolean };
+
+interface GrandPrize {
+  title: string;
+  cardBrand: string | null;
+  codeCount: number;
+  newCodes?: string;
+}
+
+const codeLines = (value?: string) => value?.split('\n').map((line) => line.trim()).filter(Boolean);
 
 interface Loaded {
   type: 'geolocation' | 'proximity';
   proximityRadiusFt: number | null;
   pins: EditorPin[];
+  prizeTier: string;
+  grandPrize: GrandPrize | null;
 }
 
 /** Host-only, before the hunt starts: move, add or remove pins. */
 export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; adminKey: string; onClose: (saved: boolean) => void }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [pins, setPins] = useState<EditorPin[]>([]);
+  // Keyed by pin id: the map and radar rebuild pin objects and would drop these.
+  const [cards, setCards] = useState<Record<string, CardFields>>({});
+  const [grand, setGrand] = useState<GrandPrize | null>(null);
   const [moving, setMoving] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -29,6 +52,14 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
       if (!res.ok) return setError(data.error || 'Could not load pins');
       setLoaded(data);
       setPins(data.pins);
+      setGrand(data.grandPrize);
+      setCards(
+        Object.fromEntries(
+          (data.pins as EditorPin[])
+            .filter((pin) => pin.objectType === 'giftCard')
+            .map(({ id, cardBrand, prizeTitle, codeCount }) => [id, { cardBrand, prizeTitle, codeCount }])
+        )
+      );
     })();
   }, [huntId, adminKey]);
 
@@ -60,7 +91,23 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
     const res = await fetch(`/api/hunts/${huntId}/pins`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey },
-      body: JSON.stringify({ pins }),
+      body: JSON.stringify({
+        pins: pins.map((pin) => {
+          const card = pin.id ? cards[pin.id] : undefined;
+          if (!card) return pin;
+          return {
+            ...pin,
+            cardBrand: card.cardBrand ?? null,
+            prizeTitle: card.prizeTitle,
+            codes: codeLines(card.newCodes),
+          };
+        }),
+        grandPrize: grand && {
+          cardBrand: grand.cardBrand,
+          prizeTitle: grand.title,
+          codes: codeLines(grand.newCodes),
+        },
+      }),
     });
     setSaving(false);
     if (!res.ok) return setError((await res.json()).error || 'Could not save pins');
@@ -68,10 +115,35 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
   };
 
   const isMap = loaded?.type === 'geolocation';
+  const takesCodes = loaded !== null && loaded.prizeTier !== 'FOR_FUN';
+  const editCard = (id: string, patch: CardFields) =>
+    setCards((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+
+  const cardForm = (
+    name: string,
+    card: CardFields,
+    onEdit: (patch: CardFields) => void
+  ) => (
+    <div style={{ flexBasis: '100%', display: 'grid', gap: 6 }}>
+      <CardBrandSelect label={`${name} card brand`} value={card.cardBrand ?? ''}
+        onChange={(cardBrand) => onEdit({ cardBrand })} />
+      {takesCodes && (
+        <>
+          <input aria-label={`${name} prize title`} className="input" placeholder="Prize title"
+            value={card.prizeTitle ?? ''} onChange={(e) => onEdit({ prizeTitle: e.target.value })} />
+          <textarea aria-label={`${name} new codes`} className="input" rows={2} autoComplete="off"
+            placeholder={card.codeCount
+              ? `${card.codeCount} code(s) saved. Type to replace, or leave blank to keep.`
+              : 'One code or https:// claim link per line'}
+            value={card.newCodes ?? ''} onChange={(e) => onEdit({ newCodes: e.target.value })} />
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div role="dialog" aria-label="Edit pins" data-testid="pin-editor"
-      style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'var(--surface, #fffdf8)', display: 'flex', flexDirection: 'column' }}>
+      style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'var(--surface, #fffdf8)', display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', padding: 10 }}>
         <span style={{ flex: 1, minWidth: 200, fontWeight: 700, fontSize: 14 }}>
           {isMap ? 'Drag a pin to move it. Tap the map to add a coin.' : 'Tap Move, then tap the radar. Tap the radar to add a coin.'}
@@ -83,7 +155,7 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
       </div>
       {error && <p role="alert" style={{ margin: 0, padding: '0 10px 8px', fontWeight: 700 }}>{error}</p>}
 
-      <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'grid', placeItems: isMap ? 'stretch' : 'center' }}>
+      <div style={{ flex: '1 0 auto', minHeight: isMap ? '50vh' : undefined, position: 'relative', display: 'grid', placeItems: isMap ? 'stretch' : 'center' }}>
         {loaded && isMap && (
           <MapComponent ref={mapRef} initialMarkers={loaded.pins as MapMarker[]} onMarkersChange={setPins} />
         )}
@@ -93,9 +165,9 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
         )}
       </div>
 
-      <ul style={{ listStyle: 'none', margin: 0, padding: 10, maxHeight: '30vh', overflowY: 'auto', display: 'grid', gap: 6 }}>
+      <ul style={{ listStyle: 'none', margin: 0, padding: 10, display: 'grid', gap: 6 }}>
         {pins.map((pin, i) => (
-          <li key={pin.id ?? `new-${i}`} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <li key={pin.id ?? `new-${i}`} style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <span style={{ flex: 1, fontSize: 13 }}>
               #{i + 1} {pin.objectType === 'giftCard' ? 'Gift card' : 'Coin'}
               {!isMap && ` · ${pin.distanceFt}ft ${pin.directionStr}`}
@@ -111,8 +183,20 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
               aria-label={`Remove pin ${i + 1}`} onClick={() => remove(i)}>
               Remove
             </button>
+            {pin.id && cards[pin.id] && cardForm(`Pin ${i + 1}`, cards[pin.id], (patch) => editCard(pin.id!, patch))}
           </li>
         ))}
+        {grand && (
+          <li style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <span style={{ flexBasis: '100%', fontSize: 13 }}>Grand prize (most coins)</span>
+            {cardForm(
+              'Grand prize',
+              { cardBrand: grand.cardBrand, prizeTitle: grand.title, codeCount: grand.codeCount, newCodes: grand.newCodes },
+              ({ prizeTitle, ...patch }) =>
+                setGrand({ ...grand, ...patch, cardBrand: patch.cardBrand ?? grand.cardBrand, title: prizeTitle ?? grand.title })
+            )}
+          </li>
+        )}
       </ul>
     </div>
   );

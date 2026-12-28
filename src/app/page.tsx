@@ -234,7 +234,7 @@ export default function HuntCreatorStudio() {
       pushToast((error as Error).message, 'warn');
       return;
     }
-    const { pinMax, ...prizeFields } = prizeRequest;
+    const { pinMax, cardBrands, ...prizeFields } = prizeRequest;
 
     let startFields: ReturnType<typeof buildStartRequest>;
     try {
@@ -265,7 +265,7 @@ export default function HuntCreatorStudio() {
           creatorPhone: creatorPhone.trim(),
           creatorEmail: creatorEmail.trim(),
           preferredContactMethod,
-          pins: huntData.map((pin, i) => ({ ...pin, maxCollections: pinMax[i] })),
+          pins: huntData.map((pin, i) => ({ ...pin, maxCollections: pinMax[i], cardBrand: cardBrands[i] })),
           ...prizeFields,
           ...startFields,
           hostNote,
