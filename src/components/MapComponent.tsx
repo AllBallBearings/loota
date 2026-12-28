@@ -398,7 +398,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
     if (initialMarkers.length > 0) {
       hasAutoFittedRef.current = true;
       setTimeout(() => fitMapToMarkers(initialMarkers), 100);
-    } else if (!focusOnMarkers && navigator.geolocation && !pendingUserCenterRef.current) {
+    } else if (navigator.geolocation && !pendingUserCenterRef.current) {
       // Only auto-center silently on mount if geolocation permission is ALREADY granted,
       // so mobile Safari/Chrome never silently burns or denies location before the user taps "My GPS".
       if (navigator.permissions && typeof navigator.permissions.query === 'function') {

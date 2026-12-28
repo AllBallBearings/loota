@@ -53,7 +53,7 @@ export function PrizeRevealCard({ prize }: { prize: ClaimedPrize }) {
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       )}
-      {secret?.pin && <p style={{ margin: 0, fontSize: 13 }}>PIN: <code>{secret.pin}</code></p>}
+      {secret?.pin && <p style={{ margin: 0, fontSize: 13 }}>PIN / CVV: <code>{secret.pin}</code></p>}
       {secret?.claimUrl?.startsWith('https://') && (
         <a className="btn btn--gold" href={secret.claimUrl} target="_blank" rel="noopener noreferrer">
           <Icons.External size={14} />

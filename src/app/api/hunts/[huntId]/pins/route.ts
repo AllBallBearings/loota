@@ -3,7 +3,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdminRequest } from '@/lib/adminAuth';
 import { isAwaitingStart } from '@/lib/huntStart';
-import { CARD_BRANDS, findCardBrand } from '@/lib/cardBrands';
+import { cardPayload, CARD_BRANDS, findCardBrand } from '@/lib/cardBrands';
 import { encryptPrizePayload, hasPrizeKey } from '@/lib/prize-crypto';
 import { HttpError } from '@/lib/prizes/rules';
 import type { Prisma } from '@prisma/client';
@@ -72,7 +72,7 @@ async function savePrizes(
       brand: brandName,
       rewardGroupId,
       fulfillmentType: 'CREATOR_CODE' as const,
-      encryptedPayload: encryptPrizePayload(/^https:\/\//i.test(code) ? { claimUrl: code } : { code }),
+      encryptedPayload: encryptPrizePayload(cardPayload(code)),
       verificationLevel: hunt.prizeTier === 'VERIFIED' ? ('ADMIN_VERIFIED' as const) : ('UNVERIFIED' as const),
     })),
   });

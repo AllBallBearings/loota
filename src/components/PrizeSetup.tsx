@@ -2,14 +2,15 @@
 
 import React from 'react';
 import { CardBrandSelect } from './CardBrandSelect';
-import { findCardBrand } from '@/lib/cardBrands';
+import { CardCodeFields } from './CardCodeFields';
+import { cardPayload, findCardBrand } from '@/lib/cardBrands';
 import { AFFILIATE_PARTNERS } from '@/lib/affiliate-partners';
 import type { PrizeTier } from '@/types/hunt';
 
 export interface PinPrizeDraft {
   max: number;
   title: string;
-  /** One gift card code or claim link per line. */
+  /** One card per line, in the cardPayload() format. */
   codes: string;
   brand?: string;
 }
@@ -35,8 +36,7 @@ export const EMPTY_PRIZE_DRAFT: PrizeDraft = {
   grandCode: '',
 };
 
-const lines = (value: string) => value.split('\n').map((line) => line.trim()).filter(Boolean);
-const toPayload = (value: string) => (/^https:\/\//i.test(value) ? { claimUrl: value } : { code: value });
+const lines = (value: string) => value.split('\n').filter((line) => line.trim());
 
 /** Turns the drafts into the prize fields of POST /api/hunts. Throws a user-facing message. */
 export function buildPrizeRequest(
@@ -53,14 +53,14 @@ export function buildPrizeRequest(
       if (codes.length > entry.max) throw new Error(`Pin ${pinIndex + 1} has more codes than collectors.`);
       const brand = findCardBrand(entry.brand)?.name;
       for (const code of codes) {
-        prizes.push({ pinIndex, brand, title: entry.title.trim() || `${brand ? `${brand} ` : ''}Gift Card`, payload: toPayload(code) });
+        prizes.push({ pinIndex, brand, title: entry.title.trim() || `${brand ? `${brand} ` : ''}Gift Card`, payload: cardPayload(code) });
       }
     });
     if (draft.grandCode.trim()) {
       prizes.push({
         brand: findCardBrand(draft.grandBrand)?.name,
         title: draft.grandTitle.trim() || 'Grand Prize Gift Card',
-        payload: toPayload(draft.grandCode.trim()),
+        payload: cardPayload(draft.grandCode),
       });
     }
     if (!prizes.length) throw new Error('Paste at least one gift card code or claim link.');
@@ -103,6 +103,10 @@ export function PrizeSetup({
       </select>
     </div>
   );
+
+  // Typing a card into a "For Fun" hunt makes it a gift card hunt.
+  const prizeSwitch: Partial<PrizeDraft> =
+    draft.tier === 'FOR_FUN' ? { tier: 'HOST_SUPPLIED', maxGiftCards: draft.maxGiftCards || '1' } : {};
 
   return (
     <>
@@ -150,8 +154,8 @@ export function PrizeSetup({
               onChange={(grandBrand) => onChange({ grandBrand })} />
             <input id="grand-title" className="input" placeholder="$25 Starbucks Gift Card" value={draft.grandTitle}
               onChange={(e) => onChange({ grandTitle: e.target.value })} />
-            <input aria-label="Grand prize code or claim link" className="input" placeholder="Code or https:// claim link"
-              autoComplete="off" value={draft.grandCode} onChange={(e) => onChange({ grandCode: e.target.value })} />
+            <CardCodeFields label="Grand prize code or claim link" name="Grand prize" max={1}
+              value={draft.grandCode} onChange={(grandCode) => onChange({ grandCode })} />
           </div>
         </>
       )}
@@ -183,13 +187,16 @@ export function PrizeSetup({
               <CardBrandSelect label={`Pin ${index + 1} card brand`} value={entry.brand ?? ''}
                 onChange={(brand) => onPinChange(index, { brand })} />
             )}
-            {isGift && draft.tier !== 'FOR_FUN' && (
+            {isGift && (
               <>
                 <input aria-label={`Pin ${index + 1} prize title`} className="input" placeholder="$10 Coffee Card"
                   value={entry.title} onChange={(e) => onPinChange(index, { title: e.target.value })} />
-                <textarea aria-label={`Pin ${index + 1} codes`} className="input" rows={Math.min(entry.max, 4)}
-                  placeholder="One code or https:// claim link per line" value={entry.codes}
-                  onChange={(e) => onPinChange(index, { codes: e.target.value })} />
+                <CardCodeFields label={`Pin ${index + 1} codes`} name={`Pin ${index + 1}`} max={entry.max}
+                  value={entry.codes}
+                  onChange={(codes) => {
+                    onPinChange(index, { codes });
+                    if (prizeSwitch.tier && codes.trim()) onChange(prizeSwitch);
+                  }} />
               </>
             )}
           </div>

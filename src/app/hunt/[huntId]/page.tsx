@@ -507,6 +507,17 @@ export default function HuntViewerPage() {
             </div>
 
             <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.4rem' }}>
+              {!isProximity && (
+                <button
+                  type="button"
+                  className="btn btn--subtle btn--xs"
+                  data-testid="hunt-my-gps-btn"
+                  onClick={() => mapRef.current?.recenterToUser()}
+                >
+                  <Icons.Locate size={14} weight="fill" />
+                  My GPS
+                </button>
+              )}
               {!isProximity && geolocationPins.length > 0 && (
                 <button
                   type="button"
@@ -546,6 +557,7 @@ export default function HuntViewerPage() {
                   focusOnMarkers={true}
                   onPinHighlight={setSelectedPinId}
                   mapRefExternal={mapRef}
+                  onLocationError={(message) => pushToast(message, 'warn')}
                 />
               )}
             </div>
