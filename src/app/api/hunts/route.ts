@@ -265,6 +265,7 @@ export async function POST(request: NextRequest) {
 
     const config = parsePrizeConfig(body, pins, isAdminRequest(request));
     const start = parseStartConfig(body);
+    const hostNote = typeof body.hostNote === 'string' ? body.hostNote.trim().slice(0, 1000) || null : null;
 
     // Ensure the creator user exists. If not, create a user with the provided name.
     // In a real application, creatorId would come from an authenticated session.
@@ -326,6 +327,7 @@ export async function POST(request: NextRequest) {
         prizeTier: config.prizeTier,
         maxParticipants: config.maxParticipants,
         ...start,
+        hostNote,
         collectionLimits: { create: config.limits },
         name: name || null,
         type: type,

@@ -47,8 +47,8 @@ const GOOGLE_MAPS_API_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || '';
 // Sunlit Outdoor Adventure basemap — Pokemon GO / National Park topo energy
 // with crisp house and building footprints enabled for accurate pin drops.
 const ADVENTURE_MAP_STYLE: google.maps.MapTypeStyle[] = [
-  { elementType: 'geometry', stylers: [{ color: '#f2eee2' }] },
-  { elementType: 'labels.text.stroke', stylers: [{ color: '#fbf8f0' }, { weight: 3 }] },
+  { elementType: 'geometry', stylers: [{ color: '#eef4ff' }] },
+  { elementType: 'labels.text.stroke', stylers: [{ color: '#ffffff' }, { weight: 3 }] },
   { elementType: 'labels.text.fill', stylers: [{ color: '#243b2e' }] },
   { featureType: 'administrative.locality', elementType: 'labels.text.fill', stylers: [{ color: '#16261d' }] },
   { featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] },
@@ -380,7 +380,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
         mapTypeControl: false,
         fullscreenControl: false,
         clickableIcons: false,
-        backgroundColor: '#f2eee2',
+        backgroundColor: '#eef4ff',
         styles: initialIsSat ? null : ADVENTURE_MAP_STYLE,
       });
 
@@ -650,7 +650,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
         style={{
           width: '100%',
           height: '100%',
-          backgroundColor: '#f2eee2',
+          backgroundColor: '#eef4ff',
         }}
       >
         <div

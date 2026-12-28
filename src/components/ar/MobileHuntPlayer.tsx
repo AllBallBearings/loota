@@ -9,12 +9,15 @@
  *   4. Trailhead Victory Podium ("Everything's Looted!" / "Totally Looted!") + Winner Contact Card
  */
 
+import { THEME } from '@/lib/themeColors';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { ClaimedPrize, HuntData } from '@/types/hunt';
 import { PrizeRevealCard } from '@/components/PrizeRevealCard';
 import { StartCountdown } from '@/components/StartCountdown';
+import { HowToPlay } from '@/components/HowToPlay';
+import { ThemeToggle } from '@/components/ThemeToggle';
 import {
   isPinExhausted,
   pinCollectors,
@@ -122,6 +125,26 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
   const [myCollectedCount, setMyCollectedCount] = useState(0);
 
   const [myPrizes, setMyPrizes] = useState<ClaimedPrize[]>([]);
+  const [showHowTo, setShowHowTo] = useState(false);
+  useEffect(() => {
+    try {
+      // `__lootaSkipHowTo` lets automated tests go straight to the join screen.
+      const skip = (window as { __lootaSkipHowTo?: boolean }).__lootaSkipHowTo;
+      if (!skip && !localStorage.getItem(`loota_howto_seen_${huntId}`)) {
+        setShowHowTo(true);
+      }
+    } catch {
+      setShowHowTo(true);
+    }
+  }, [huntId]);
+  const closeHowTo = () => {
+    setShowHowTo(false);
+    try {
+      localStorage.setItem(`loota_howto_seen_${huntId}`, '1');
+    } catch {
+      // Private browsing: it shows again next visit.
+    }
+  };
   const [revealed, setRevealed] = useState<ClaimedPrize | null>(null);
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
 
@@ -576,7 +599,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
             <Icons.Warning size={36} weight="fill" color={DESIGN_TOKENS.colors.danger} />
           </div>
           <h1 style={{ margin: '0 0 8px', fontSize: 22, fontWeight: 800 }}>Hunt Unavailable</h1>
-          <p style={{ margin: '0 0 18px', color: DESIGN_TOKENS.colors.ink2, fontSize: 14 }}>
+          <p style={{ margin: '0 0 18px', color: THEME.ink2, fontSize: 14 }}>
             {loadError}
           </p>
           <Link href={`/hunt/${huntId}`} className="ar-cta ar-cta--blaze">
@@ -600,7 +623,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           <h1 style={{ margin: '0 0 6px', fontSize: 24, fontWeight: 800 }}>
             {AR_GAMEPLAY_CONFIG.copy.brandName} AR
           </h1>
-          <p style={{ margin: 0, fontSize: 14, color: DESIGN_TOKENS.colors.ink2 }}>
+          <p style={{ margin: 0, fontSize: 14, color: THEME.ink2 }}>
             Loading treasure drop &amp; warming up sensors…
           </p>
         </div>
@@ -616,6 +639,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
     return (
       <div className="ar-overlay-screen" data-testid="ar-join-screen">
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
+        {showHowTo && <HowToPlay hunt={hunt} onClose={closeHowTo} />}
         <div className="ar-sheet">
           {/* Header */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
@@ -629,7 +653,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
                     fontWeight: 800,
                     textTransform: 'uppercase',
                     letterSpacing: '0.08em',
-                    color: DESIGN_TOKENS.colors.ink3,
+                    color: THEME.ink3,
                   }}
                 >
                   {hunt.type === 'proximity'
@@ -655,8 +679,8 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           {envCaps?.inAppBrowserName && (
             <div
               style={{
-                background: DESIGN_TOKENS.colors.goldSoft,
-                border: `2px solid ${DESIGN_TOKENS.colors.ink}`,
+                background: THEME.goldSoft,
+                border: `2px solid ${THEME.ink}`,
                 borderRadius: 14,
                 padding: '10px 12px',
                 marginBottom: 12,
@@ -673,15 +697,15 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           {envCaps?.isIOSChrome && !envCaps?.inAppBrowserName && (
             <div
               style={{
-                background: DESIGN_TOKENS.colors.skySoft,
-                border: `2px solid ${DESIGN_TOKENS.colors.ink}`,
+                background: THEME.skySoft,
+                border: `2px solid ${THEME.ink}`,
                 borderRadius: 14,
                 padding: '10px 12px',
                 marginBottom: 12,
                 fontSize: 12,
                 lineHeight: 1.4,
                 fontWeight: 700,
-                color: DESIGN_TOKENS.colors.ink,
+                color: THEME.ink,
               }}
               data-testid="ar-ios-chrome-tip"
             >
@@ -699,9 +723,9 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 6,
-                  background: DESIGN_TOKENS.colors.goldSoft,
-                  color: DESIGN_TOKENS.colors.goldText,
-                  border: `1.5px solid ${DESIGN_TOKENS.colors.ink}`,
+                  background: THEME.goldSoft,
+                  color: THEME.goldText,
+                  border: `1.5px solid ${THEME.ink}`,
                   borderRadius: 999,
                   padding: '4px 10px',
                   fontSize: 12,
@@ -718,9 +742,9 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 6,
-                  background: DESIGN_TOKENS.colors.epicSoft,
-                  color: DESIGN_TOKENS.colors.epicDark,
-                  border: `1.5px solid ${DESIGN_TOKENS.colors.ink}`,
+                  background: THEME.epicSoft,
+                  color: THEME.epicDark,
+                  border: `1.5px solid ${THEME.ink}`,
                   borderRadius: 999,
                   padding: '4px 10px',
                   fontSize: 12,
@@ -737,9 +761,9 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 5,
-                  background: DESIGN_TOKENS.colors.surfaceAlt,
-                  color: DESIGN_TOKENS.colors.ink2,
-                  border: `1.5px solid ${DESIGN_TOKENS.colors.ink}`,
+                  background: THEME.surfaceAlt,
+                  color: THEME.ink2,
+                  border: `1.5px solid ${THEME.ink}`,
                   borderRadius: 999,
                   padding: '4px 10px',
                   fontSize: 12,
@@ -750,6 +774,13 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
               </span>
             )}
           </div>
+
+          {hunt.hostNote && (
+            <div className="host-note" data-testid="ar-host-note">
+              <strong>A note from {hunt.creator?.name || 'your host'}</strong>
+              <p style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap' }}>{hunt.hostNote}</p>
+            </div>
+          )}
 
           {hunt.awaitingStart && (
             <p style={{ margin: '0 0 12px', fontSize: 13 }}>
@@ -772,7 +803,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           {/* Player Name + Required 10-Digit Phone */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 12 }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12, fontWeight: 800, color: DESIGN_TOKENS.colors.ink2 }}>
+              <span style={{ fontSize: 12, fontWeight: 800, color: THEME.ink2 }}>
                 Hunter Name
               </span>
               <input
@@ -786,7 +817,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
             </label>
 
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12, fontWeight: 800, color: DESIGN_TOKENS.colors.ink2 }}>
+              <span style={{ fontSize: 12, fontWeight: 800, color: THEME.ink2 }}>
                 Mobile Phone (for prize delivery if you win)
               </span>
               <input
@@ -804,14 +835,14 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           {/* Prize Disclaimer */}
           <div
             style={{
-              background: DESIGN_TOKENS.colors.goldSoft,
-              border: `1.5px solid ${DESIGN_TOKENS.colors.ink}`,
+              background: THEME.goldSoft,
+              border: `1.5px solid ${THEME.ink}`,
               borderRadius: 12,
               padding: '9px 11px',
               marginBottom: 14,
               fontSize: 11.5,
               lineHeight: 1.4,
-              color: DESIGN_TOKENS.colors.ink2,
+              color: THEME.ink2,
             }}
           >
             {AR_GAMEPLAY_CONFIG.copy.prizeDisclaimer}
@@ -820,9 +851,9 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           {joinError && (
             <div
               style={{
-                background: DESIGN_TOKENS.colors.dangerSoft,
-                color: DESIGN_TOKENS.colors.dangerDark,
-                border: `1.5px solid ${DESIGN_TOKENS.colors.danger}`,
+                background: THEME.dangerSoft,
+                color: THEME.dangerDark,
+                border: `1.5px solid ${THEME.danger}`,
                 borderRadius: 12,
                 padding: '9px 11px',
                 marginBottom: 12,
@@ -835,11 +866,16 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
             </div>
           )}
 
+          <p style={{ margin: '0 0 10px', fontSize: 13, fontWeight: 700 }}>
+            When your phone asks for <strong>location, camera and motion</strong>, tap <strong>Allow</strong> on all of
+            them to take part.
+          </p>
+
           {/* Action Buttons */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <button
               type="button"
-              className="ar-cta ar-cta--blaze"
+              className="ar-cta ar-cta--blaze ar-cta--xl"
               disabled={joining}
               onClick={() =>
                 handleEnterHunt(
@@ -848,20 +884,29 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
               }
               data-testid="ar-join-live-btn"
             >
-              <Icons.Lightning size={18} weight="fill" />
-              <span>{joining ? 'Preparing AR Sensors…' : 'Enable AR Camera & Join Hunt'}</span>
+              <Icons.Lightning size={28} weight="fill" />
+              <span>{joining ? 'Preparing AR Sensors…' : 'Play in AR'}</span>
             </button>
 
-            <button
-              type="button"
-              className="ar-cta ar-cta--subtle"
-              disabled={joining}
-              onClick={() => handleEnterHunt('simulator')}
-              data-testid="ar-join-sim-btn"
-            >
-              <Icons.Adventure size={17} weight="bold" />
-              <span>Play in 3D Simulator (No Camera Needed)</span>
-            </button>
+            <details className="player-options">
+              <summary data-testid="ar-options">Options</summary>
+              <div className="player-options__body">
+                <button type="button" className="ar-cta ar-cta--subtle" onClick={() => setShowHowTo(true)}>
+                  How to play
+                </button>
+                <ThemeToggle className="ar-cta ar-cta--subtle" />
+                <button
+                  type="button"
+                  className="ar-cta ar-cta--subtle"
+                  disabled={joining}
+                  onClick={() => handleEnterHunt('simulator')}
+                  data-testid="ar-join-sim-btn"
+                >
+                  <Icons.Adventure size={17} weight="bold" />
+                  <span>Play in 3D Simulator (No Camera Needed)</span>
+                </button>
+              </div>
+            </details>
           </div>
         </div>
       </div>
@@ -898,9 +943,9 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
               width: 62,
               height: 62,
               borderRadius: 18,
-              background: DESIGN_TOKENS.colors.gold,
-              border: `2.5px solid ${DESIGN_TOKENS.colors.ink}`,
-              boxShadow: `0 4px 0 ${DESIGN_TOKENS.colors.ink}`,
+              background: THEME.gold,
+              border: `2.5px solid ${THEME.ink}`,
+              boxShadow: `0 4px 0 ${THEME.ink}`,
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -915,7 +960,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
               ? AR_GAMEPLAY_CONFIG.copy.totallyLootedTitle
               : AR_GAMEPLAY_CONFIG.copy.everythingsLootedTitle}
           </h1>
-          <p style={{ margin: '0 0 16px', fontSize: 14, color: DESIGN_TOKENS.colors.ink2 }}>
+          <p style={{ margin: '0 0 16px', fontSize: 14, color: THEME.ink2 }}>
             {isCurrentUserWinner
               ? `Congratulations! You won ${hunt.name || 'this hunt'}!`
               : `${winnerName} claimed victory in ${hunt.name || 'this hunt'}.`}
@@ -925,8 +970,8 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           {leaderboard.length > 0 && (
             <div
               style={{
-                background: DESIGN_TOKENS.colors.surface,
-                border: `2px solid ${DESIGN_TOKENS.colors.ink}`,
+                background: THEME.surface,
+                border: `2px solid ${THEME.ink}`,
                 borderRadius: 16,
                 padding: 12,
                 marginBottom: 14,
@@ -939,7 +984,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
                   fontSize: 10.5,
                   fontWeight: 800,
                   textTransform: 'uppercase',
-                  color: DESIGN_TOKENS.colors.ink3,
+                  color: THEME.ink3,
                   marginBottom: 8,
                 }}
               >
@@ -954,7 +999,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
                     justifyContent: 'space-between',
                     padding: '7px 10px',
                     borderRadius: 10,
-                    background: idx === 0 ? DESIGN_TOKENS.colors.goldSoft : 'transparent',
+                    background: idx === 0 ? THEME.goldSoft : 'transparent',
                     fontWeight: 800,
                     fontSize: 14,
                   }}
@@ -989,8 +1034,8 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           {isCurrentUserWinner && hunt.creatorContact && (
             <div
               style={{
-                background: DESIGN_TOKENS.colors.meadowSoft,
-                border: `2px solid ${DESIGN_TOKENS.colors.ink}`,
+                background: THEME.meadowSoft,
+                border: `2px solid ${THEME.ink}`,
                 borderRadius: 16,
                 padding: 14,
                 marginBottom: 14,
@@ -1001,7 +1046,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
               <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 4 }}>
                 Claim Your Prize from {hunt.creator?.name || 'the Host'}
               </div>
-              <p style={{ margin: '0 0 10px', fontSize: 12.5, color: DESIGN_TOKENS.colors.ink2 }}>
+              <p style={{ margin: '0 0 10px', fontSize: 12.5, color: THEME.ink2 }}>
                 Reach out to collect your payout or gift card:
               </p>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>

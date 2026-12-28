@@ -85,6 +85,8 @@ export interface HuntData {
   /** Server-computed, so a wrong phone clock cannot skew the countdown. */
   startsInMs?: number | null;
   manualStart?: boolean;
+  /** Host's message to players. */
+  hostNote?: string | null;
   pinCount?: number;
   completedAt?: string;
   winnerId?: string | null;

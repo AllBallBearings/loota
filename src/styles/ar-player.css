@@ -197,7 +197,7 @@ body.ar-viewport-locked {
   color: var(--loota-ar-ink);
   border: 2px solid var(--loota-ar-ink);
   border-radius: var(--loota-ar-radius-card);
-  box-shadow: 0 4px 0 var(--loota-ar-ink), 0 12px 24px rgba(22, 38, 29, 0.24);
+  box-shadow: 0 4px 0 var(--loota-ar-ink), 0 12px 24px rgba(20, 33, 61, 0.24);
 }
 
 .ar-progress-pill {
@@ -251,7 +251,7 @@ body.ar-viewport-locked {
 .ar-progress-divider {
   width: 2px;
   height: 24px;
-  background: rgba(22, 38, 29, 0.14);
+  background: rgba(20, 33, 61, 0.14);
   border-radius: 2px;
 }
 
@@ -443,7 +443,7 @@ body.ar-viewport-locked {
   );
   border: 4px solid var(--loota-ar-surface);
   outline: 2.5px solid var(--loota-ar-ink);
-  box-shadow: 0 8px 0 var(--loota-ar-ink), 0 18px 28px rgba(22, 38, 29, 0.45);
+  box-shadow: 0 8px 0 var(--loota-ar-ink), 0 18px 28px rgba(20, 33, 61, 0.45);
   transform: rotateX(55deg);
   display: flex;
   align-items: center;
@@ -477,7 +477,7 @@ body.ar-viewport-locked {
   box-shadow:
     inset 0 3px 0 rgba(255, 255, 255, 0.35),
     0 6px 0 var(--loota-ar-ink),
-    0 16px 32px rgba(22, 38, 29, 0.42);
+    0 16px 32px rgba(20, 33, 61, 0.42);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -512,7 +512,7 @@ body.ar-viewport-locked {
   font-weight: 800;
   line-height: 1.1;
   text-align: center;
-  text-shadow: 0 1.5px 0 rgba(22, 38, 29, 0.45);
+  text-shadow: 0 1.5px 0 rgba(20, 33, 61, 0.45);
 }
 
 /* Collapsible Mini Sonar Radar (flows inside .ar-status-stack so it never collides with GPS/Walk chips) */
@@ -526,7 +526,7 @@ body.ar-viewport-locked {
   border-radius: 24px;
   background: var(--loota-ar-surface);
   border: 2.5px solid var(--loota-ar-ink);
-  box-shadow: 0 4px 0 var(--loota-ar-ink), 0 12px 24px rgba(22, 38, 29, 0.28);
+  box-shadow: 0 4px 0 var(--loota-ar-ink), 0 12px 24px rgba(20, 33, 61, 0.28);
   padding: 6px;
   pointer-events: auto;
 }
@@ -570,7 +570,7 @@ body.ar-viewport-locked {
 
 .ar-debug-chip {
   background: var(--loota-ar-surface-alt);
-  border: 1.5px solid rgba(22, 38, 29, 0.25);
+  border: 1.5px solid rgba(20, 33, 61, 0.25);
   border-radius: 10px;
   padding: 6px 8px;
   font-family: var(--font-jetbrains-mono, monospace);
@@ -591,7 +591,7 @@ body.ar-viewport-locked {
   inset: 0;
   z-index: 40;
   background: var(--loota-ar-bg);
-  background-image: radial-gradient(rgba(22, 38, 29, 0.07) 1px, transparent 1px);
+  background-image: radial-gradient(rgba(20, 33, 61, 0.07) 1px, transparent 1px);
   background-size: 20px 20px;
   display: flex;
   flex-direction: column;
@@ -606,7 +606,7 @@ body.ar-viewport-locked {
 }
 
 .ar-overlay-screen--translucent {
-  background: rgba(22, 38, 29, 0.62);
+  background: rgba(20, 33, 61, 0.62);
   backdrop-filter: blur(6px);
   background-image: none;
 }
@@ -619,7 +619,7 @@ body.ar-viewport-locked {
   color: var(--loota-ar-ink);
   border: 2.5px solid var(--loota-ar-ink);
   border-radius: var(--loota-ar-radius-modal);
-  box-shadow: 0 8px 0 var(--loota-ar-ink), 0 28px 60px rgba(22, 38, 29, 0.35);
+  box-shadow: 0 8px 0 var(--loota-ar-ink), 0 28px 60px rgba(20, 33, 61, 0.35);
   padding: 20px;
 }
 
@@ -673,12 +673,12 @@ body.ar-viewport-locked {
 
 .ar-cta--blaze {
   background: linear-gradient(180deg, var(--loota-ar-blaze-bright) 0%, var(--loota-ar-blaze) 100%);
-  color: var(--loota-ar-surface);
+  color: #FFFFFF;
 }
 
 .ar-cta--gold {
   background: linear-gradient(180deg, var(--loota-ar-gold-bright) 0%, var(--loota-ar-gold) 100%);
-  color: var(--loota-ar-ink);
+  color: #14213D;
 }
 
 .ar-cta--subtle {
@@ -688,7 +688,7 @@ body.ar-viewport-locked {
 
 .ar-cta--meadow {
   background: linear-gradient(180deg, var(--loota-ar-meadow-bright) 0%, var(--loota-ar-meadow) 100%);
-  color: var(--loota-ar-surface);
+  color: #FFFFFF;
 }
 
 /* Simulator on-screen directional pad */
@@ -832,7 +832,7 @@ body.ar-viewport-locked {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(22, 38, 29, 0.58);
+  background: rgba(20, 33, 61, 0.58);
   backdrop-filter: blur(5px);
   -webkit-backdrop-filter: blur(5px);
   pointer-events: auto;
@@ -908,7 +908,7 @@ body.ar-viewport-locked {
 
 .ar-pocket-veil__badge span {
   font-size: 13px;
-  color: rgba(255, 253, 248, 0.72);
+  color: color-mix(in srgb, var(--loota-ar-surface) 72%, transparent);
   line-height: 1.4;
 }
 
@@ -1023,7 +1023,7 @@ body.ar-viewport-locked {
   font-family: var(--font-jetbrains-mono, monospace);
   font-size: 12px;
   font-weight: 700;
-  color: rgba(255, 253, 248, 0.78);
+  color: color-mix(in srgb, var(--loota-ar-surface) 78%, transparent);
 }
 
 .ar-walk-footer {
@@ -1036,7 +1036,7 @@ body.ar-viewport-locked {
   position: absolute;
   inset: 0;
   z-index: 25;
-  background: rgba(22, 38, 29, 0.28);
+  background: rgba(20, 33, 61, 0.28);
   pointer-events: auto;
 }
 
@@ -1105,7 +1105,7 @@ body.ar-viewport-locked {
   gap: 6px;
   margin-bottom: 10px;
   padding-bottom: 10px;
-  border-bottom: 1.5px solid rgba(22, 38, 29, 0.12);
+  border-bottom: 1.5px solid rgba(20, 33, 61, 0.12);
 }
 
 .ar-menu-list {
@@ -1194,7 +1194,7 @@ body.ar-viewport-locked {
 
 .ar-menu-divider {
   height: 1.5px;
-  background: rgba(22, 38, 29, 0.12);
+  background: rgba(20, 33, 61, 0.12);
   margin: 10px 0 8px;
 }
 
@@ -1211,3 +1211,69 @@ body.ar-viewport-locked {
 }
 
 
+
+/* ---------------- Dark mode ---------------- */
+:root[data-theme='dark'] {
+  --loota-ar-bg: #0C1224;
+  --loota-ar-surface: #151E38;
+  --loota-ar-surface-alt: #222E52;
+  --loota-ar-surface-hover: #1C2744;
+  --loota-ar-surface-tint: #12314A;
+  --loota-ar-ink: #F2F5FF;
+  --loota-ar-ink2: #CBD4F2;
+  --loota-ar-ink3: #9EABD4;
+  --loota-ar-ink4: #6F7BA8;
+  --loota-ar-blaze-dark: #FF8E94;
+  --loota-ar-blaze-soft: #4A1824;
+  --loota-ar-gold-dark: #FFD84D;
+  --loota-ar-gold-text: #FFDF66;
+  --loota-ar-gold-soft: #43350A;
+  --loota-ar-meadow-dark: #5CE69C;
+  --loota-ar-meadow-soft: #0E3A27;
+  --loota-ar-sky-dark: #93C0FF;
+  --loota-ar-sky-soft: #122F62;
+  --loota-ar-epic-dark: #C7B2FF;
+  --loota-ar-epic-soft: #2F2160;
+  --loota-ar-danger: #FF4D6D;
+  --loota-ar-danger-dark: #FF9AAB;
+  --loota-ar-danger-soft: #4B1426;
+}
+
+.ar-cta--xl { min-height: 76px; font-size: 24px; }
+
+.player-options summary {
+  cursor: pointer;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--loota-ar-ink3);
+  padding: 8px;
+}
+.player-options__body { display: grid; gap: 8px; padding-top: 6px; }
+
+.howto {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(8, 12, 28, 0.7);
+}
+.howto__card {
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: 20px;
+  border-radius: var(--loota-ar-radius-modal);
+  border: 2.5px solid var(--loota-ar-ink);
+  background: var(--loota-ar-surface);
+  color: var(--loota-ar-ink);
+  font-size: 14px;
+  text-align: left;
+}
+.howto__card h2 { margin: 0 0 10px; font-size: 24px; }
+.howto__card h3 { margin: 12px 0 4px; font-size: 15px; }
+.howto__card ol, .howto__card ul { margin: 0; padding-left: 20px; }
+.howto__note { padding: 2px 12px; border-radius: 14px; background: var(--loota-ar-sky-soft); }
+.howto__permissions { margin: 14px 0; padding: 2px 12px; border-radius: 14px; background: var(--loota-ar-gold-soft); }

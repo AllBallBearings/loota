@@ -394,16 +394,6 @@ export default function HuntViewerPage() {
 
         {/* Action Buttons */}
         <div className="command-strip__actions">
-          {!allLootCollected && (
-            <Link
-              href={`/hunt/${hunt.id}/play`}
-              className="btn btn--primary btn--sm"
-              data-testid="play-in-ar-link"
-            >
-              <Icons.Lightning size={15} weight="fill" />
-              Play in AR
-            </Link>
-          )}
 
           {!hasUserJoined && !isHuntCreator && (
             <JoinHuntButton
@@ -441,6 +431,16 @@ export default function HuntViewerPage() {
           </button>
         </div>
       </section>
+
+      {!allLootCollected && !hunt.isCompleted && (
+        <div className="play-hero">
+          {hunt.hostNote && <p className="host-note" style={{ whiteSpace: 'pre-wrap' }}>{hunt.hostNote}</p>}
+          <Link href={`/hunt/${hunt.id}/play`} className="btn btn--primary play-hero__btn" data-testid="play-in-ar-link">
+            <Icons.Lightning size={28} weight="fill" />
+            Play in AR
+          </Link>
+        </div>
+      )}
 
       {hunt.awaitingStart && (
         <section className="panel" aria-label="Hunt start" data-testid="host-start-panel" style={{ margin: '0 0 0.6rem' }}>

@@ -6,6 +6,7 @@
  * Hold-to-Summon button, Debug Drawer) styled with the sunlit Trailhead Arcade design system.
  */
 
+import { THEME } from '@/lib/themeColors';
 import React, { useState } from 'react';
 import { Icons } from '@/components/Icons';
 import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS, type CoinStyle } from '@/lib/ar/experienceConfig';
@@ -315,13 +316,13 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   fontWeight: 800,
                   background:
                     telemetry?.gpsStatus === 'denied'
-                      ? DESIGN_TOKENS.colors.dangerSoft
-                      : DESIGN_TOKENS.colors.goldSoft,
+                      ? THEME.dangerSoft
+                      : THEME.goldSoft,
                   color:
                     telemetry?.gpsStatus === 'denied'
-                      ? DESIGN_TOKENS.colors.dangerDark
-                      : DESIGN_TOKENS.colors.ink,
-                  border: `1.5px solid ${DESIGN_TOKENS.colors.ink}`,
+                      ? THEME.dangerDark
+                      : THEME.ink,
+                  border: `1.5px solid ${THEME.ink}`,
                   borderRadius: 999,
                   padding: '3px 9px',
                   cursor: 'pointer',
@@ -387,8 +388,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                       const cy = 50 - ((fwdMeters * clampScale) / radarMaxRange) * 40;
                       const fill =
                         a.objectType === 'giftCard'
-                          ? DESIGN_TOKENS.colors.epicBright
-                          : DESIGN_TOKENS.colors.gold;
+                          ? THEME.epicBright
+                          : THEME.gold;
                       return (
                         <circle
                           key={a.pinId}
@@ -494,8 +495,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                         cursor: 'pointer',
                         background:
                           telemetry.gpsStatus === 'denied' || telemetry.gpsStatus === 'coarse'
-                            ? DESIGN_TOKENS.colors.goldSoft
-                            : DESIGN_TOKENS.colors.surface,
+                            ? THEME.goldSoft
+                            : THEME.surface,
                       }}
                       onClick={() => void handleSyncMap()}
                       disabled={realigning}
@@ -518,8 +519,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                       style={{
                         background:
                           telemetry.horizonFocus.objectType === 'giftCard'
-                            ? DESIGN_TOKENS.colors.epicSoft
-                            : DESIGN_TOKENS.colors.goldSoft,
+                            ? THEME.epicSoft
+                            : THEME.goldSoft,
                       }}
                       data-testid="ar-horizon-focus-badge"
                     >
@@ -528,8 +529,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                         weight="fill"
                         color={
                           telemetry.horizonFocus.objectType === 'giftCard'
-                            ? DESIGN_TOKENS.colors.epic
-                            : DESIGN_TOKENS.colors.blaze
+                            ? THEME.epic
+                            : THEME.blaze
                         }
                       />
                       <span>
@@ -711,10 +712,10 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   fontFamily: 'var(--font-jetbrains-mono, monospace)',
                   fontWeight: 800,
                   background: hasManualOffset
-                    ? DESIGN_TOKENS.colors.goldSoft
-                    : DESIGN_TOKENS.colors.surfaceAlt,
-                  color: DESIGN_TOKENS.colors.ink,
-                  border: `1.5px solid ${DESIGN_TOKENS.colors.ink}`,
+                    ? THEME.goldSoft
+                    : THEME.surfaceAlt,
+                  color: THEME.ink,
+                  border: `1.5px solid ${THEME.ink}`,
                   borderRadius: 999,
                   padding: '3px 8px',
                 }}
@@ -1011,7 +1012,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               style={{
                 margin: 0,
                 fontSize: 10.5,
-                color: DESIGN_TOKENS.colors.ink3,
+                color: THEME.ink3,
                 lineHeight: 1.35,
               }}
             >
@@ -1063,7 +1064,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   fontFamily: 'var(--font-jetbrains-mono, monospace)',
                   fontSize: 11,
                   fontWeight: 800,
-                  color: DESIGN_TOKENS.colors.meadowDark,
+                  color: THEME.meadowDark,
                 }}
               >
                 {telemetry?.fps ?? 0} FPS
@@ -1209,7 +1210,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
             style={{
               margin: '10px 0 0',
               fontSize: 10,
-              color: DESIGN_TOKENS.colors.ink3,
+              color: THEME.ink3,
               lineHeight: 1.35,
             }}
           >
@@ -1240,7 +1241,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               style={{
                 margin: '0 0 16px',
                 fontSize: 13.5,
-                color: DESIGN_TOKENS.colors.ink2,
+                color: THEME.ink2,
                 lineHeight: 1.45,
               }}
             >

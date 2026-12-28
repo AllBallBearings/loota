@@ -258,9 +258,11 @@ test('players wait in the lobby until looting commences', async ({ page, request
     manualStart: true,
     creatorId: 'a1b2c3d4-e5f6-7890-1234-000000000001', // the web studio's host ID
   });
+  await page.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
   await page.goto(`/hunt/${h.id}/play`);
   await page.getByTestId('ar-join-name').fill('Lobby Player');
   await page.locator('input[type="tel"]').fill(`555${String(Date.now()).slice(-7)}`);
+  await page.getByTestId('ar-options').click();
   await page.getByTestId('ar-join-sim-btn').click();
   await expect(page.getByTestId('ar-lobby')).toContainText('Waiting for the host');
 
@@ -361,13 +363,42 @@ test('studio publishes a gift card hunt and the player sees the code on collect'
     prizeTier: 'HOST_SUPPLIED',
     prizes: [{ pinIndex: 0, title: '$10 Coffee Card', payload: { code: 'PLAYER-CODE-7' } }],
   });
+  await page.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
   await page.goto(`/hunt/${h.id}/play?mode=simulator`);
   await expect(page.getByTestId('ar-prize-tier')).toHaveText('Host-Supplied (Unverified)');
   await page.getByTestId('ar-join-name').fill('Scout');
   await page.getByTestId('ar-join-phone').fill(unique.slice(-10));
+  await page.getByTestId('ar-options').click();
   await page.getByTestId('ar-join-sim-btn').click();
   await expect(page.getByTestId('ar-summon-button')).toBeVisible({ timeout: 10000 });
   await page.keyboard.down('Space');
   await expect(page.getByTestId('prize-code').first()).toHaveText('PLAYER-CODE-7', { timeout: 15000 });
   await page.keyboard.up('Space');
+});
+
+test('new players see how to play, the host note and what to allow', async ({ page, request }) => {
+  const h = await hunt(request, [{ distanceFt: 5, directionStr: 'N', objectType: 'giftCard' }], {
+    manualStart: true,
+    prizeTier: 'HOST_SUPPLIED',
+    prizes: [{ pinIndex: 0, title: 'Card', payload: { code: 'X' } }, { title: 'Big Grand Card', payload: { code: 'Y' } }],
+    hostNote: '  Stay in the yard!  ',
+  });
+  await page.goto(`/hunt/${h.id}/play`);
+  const howto = page.getByTestId('how-to-play');
+  await expect(howto).toContainText('Stay in the yard!');
+  await expect(howto).toContainText('Grand prize for the most coins: Big Grand Card');
+  await expect(howto).toContainText('location, camera, and motion');
+  await howto.getByRole('button', { name: /Got it/ }).click();
+  await expect(howto).toBeHidden();
+  await expect(page.getByTestId('ar-host-note')).toContainText('Stay in the yard!');
+  await expect(page.getByTestId('ar-join-sim-btn')).toBeHidden();
+
+  await page.reload();
+  await expect(page.getByTestId('ar-join-screen')).toBeVisible();
+  await expect(howto).toBeHidden();
+  await page.getByTestId('ar-options').click();
+  await page.getByRole('button', { name: /Dark mode/ }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 });
