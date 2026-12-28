@@ -17,3 +17,10 @@ export type CardBrand = (typeof CARD_BRANDS)[number];
 
 export const findCardBrand = (id: unknown): CardBrand | undefined =>
   CARD_BRANDS.find((brand) => brand.id === id);
+
+/** What players see for a loot item. Names the card type, never its value. */
+export const lootLabel = (pin?: { objectType?: string; cardBrand?: string | null }): string => {
+  if (pin?.objectType !== 'giftCard') return 'Gold Coin';
+  const brand = findCardBrand(pin.cardBrand);
+  return brand ? `${brand.name} Gift Card` : 'Gift Card';
+};

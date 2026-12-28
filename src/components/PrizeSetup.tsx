@@ -22,6 +22,7 @@ export interface PrizeDraft {
   grandTitle: string;
   grandCode: string;
   grandBrand?: string;
+  hideBrands?: boolean;
 }
 
 export const EMPTY_PIN_DRAFT: PinPrizeDraft = { max: 1, title: '', codes: '' };
@@ -70,6 +71,7 @@ export function buildPrizeRequest(
 
   return {
     prizeTier: draft.tier,
+    hideCardBrands: draft.hideBrands === true,
     prizes,
     collectionLimits: [...limit('giftCard', draft.maxGiftCards), ...limit('coin', draft.maxCoins)],
     pinMax: pins.map((_, i) => pinDrafts[i]?.max ?? 1),
@@ -152,6 +154,14 @@ export function PrizeSetup({
               autoComplete="off" value={draft.grandCode} onChange={(e) => onChange({ grandCode: e.target.value })} />
           </div>
         </>
+      )}
+
+      {(draft.tier !== 'FOR_FUN' || pins.some((pin) => pin.objectType === 'giftCard')) && (
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: '0.85rem' }}>
+          <input type="checkbox" checked={draft.hideBrands ?? false}
+            onChange={(e) => onChange({ hideBrands: e.target.checked })} />
+          Keep card types a surprise (players just see &ldquo;Gift Card&rdquo;)
+        </label>
       )}
 
       {limitSelect('Max gift cards per player', 'max-gift', draft.maxGiftCards, 'maxGiftCards')}

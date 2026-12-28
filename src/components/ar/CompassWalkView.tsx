@@ -7,6 +7,7 @@
  * GPS + True-North compass guidance active until they tap "Wake AR Camera" (or arrive < 100 ft).
  */
 
+import { lootLabel } from '@/lib/cardBrands';
 import React, { useEffect, useMemo, useState } from 'react';
 import type { PinData } from '@/types/hunt';
 import { Icons } from '@/components/Icons';
@@ -283,7 +284,7 @@ export const CompassWalkView: React.FC<CompassWalkViewProps> = ({
           <div className="ar-walk-readout" data-testid="ar-walk-distance">
             <div className="ar-walk-distance-val">{formatDistanceFeet(nearest.distance)}</div>
             <div className="ar-walk-distance-meta">
-              {nearest.pin.objectType === 'giftCard' ? 'Epic Gift Card' : 'Gold Coin'} ·{' '}
+              {lootLabel(nearest.pin)} ·{' '}
               {bearingToCardinal(nearest.bearingDeg)} ({Math.round(nearest.bearingDeg)}°)
               {gpsFix ? ` · GPS ±${Math.round(gpsFix.accuracy)}m` : ''}
             </div>

@@ -2,6 +2,7 @@
 
 import React, { useId, useState } from 'react';
 import { CARD_BRANDS, findCardBrand } from '@/lib/cardBrands';
+import { CARD_LOGOS } from '@/lib/cardLogos';
 
 const ANY = { id: '', name: 'Any gift card', from: '#8B5CF6', to: '#EC4899' };
 
@@ -35,8 +36,15 @@ export function CardBrandSelect({
         style={{
           position: 'absolute', left: 10, top: 13, width: 24, height: 16, borderRadius: 3,
           background: `linear-gradient(135deg, ${selected.from}, ${selected.to})`,
+          display: 'grid', placeItems: 'center',
         }}
-      />
+      >
+        {CARD_LOGOS[selected.id] && (
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="#fff">
+            <path d={CARD_LOGOS[selected.id]} />
+          </svg>
+        )}
+      </span>
       <input
         role="combobox"
         aria-label={label}

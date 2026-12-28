@@ -329,6 +329,7 @@ export async function POST(request: NextRequest) {
         maxParticipants: config.maxParticipants,
         ...start,
         hostNote,
+        hideCardBrands: body.hideCardBrands === true,
         collectionLimits: { create: config.limits },
         name: name || null,
         type: type,

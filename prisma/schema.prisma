@@ -49,6 +49,7 @@ model Hunt {
   manualStart            Boolean               @default(false)
   startsAt               DateTime?
   hostNote               String?
+  hideCardBrands         Boolean               @default(false)
   collectionLimits       HuntCollectionLimit[]
   pinCollections         PinCollection[]
   prizes                 Prize[]

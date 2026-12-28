@@ -30,6 +30,7 @@ interface Loaded {
   pins: EditorPin[];
   prizeTier: string;
   grandPrize: GrandPrize | null;
+  hideCardBrands: boolean;
 }
 
 /** Host-only, before the hunt starts: move, add or remove pins. */
@@ -39,6 +40,7 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
   // Keyed by pin id: the map and radar rebuild pin objects and would drop these.
   const [cards, setCards] = useState<Record<string, CardFields>>({});
   const [grand, setGrand] = useState<GrandPrize | null>(null);
+  const [hideBrands, setHideBrands] = useState(false);
   const [moving, setMoving] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -53,6 +55,7 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
       setLoaded(data);
       setPins(data.pins);
       setGrand(data.grandPrize);
+      setHideBrands(data.hideCardBrands);
       setCards(
         Object.fromEntries(
           (data.pins as EditorPin[])
@@ -102,6 +105,7 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
             codes: codeLines(card.newCodes),
           };
         }),
+        hideCardBrands: hideBrands,
         grandPrize: grand && {
           cardBrand: grand.cardBrand,
           prizeTitle: grand.title,
@@ -166,6 +170,14 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
       </div>
 
       <ul style={{ listStyle: 'none', margin: 0, padding: 10, display: 'grid', gap: 6 }}>
+        {(grand || Object.keys(cards).length > 0) && (
+          <li>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+              <input type="checkbox" checked={hideBrands} onChange={(e) => setHideBrands(e.target.checked)} />
+              Keep card types a surprise (players just see &ldquo;Gift Card&rdquo;)
+            </label>
+          </li>
+        )}
         {pins.map((pin, i) => (
           <li key={pin.id ?? `new-${i}`} style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <span style={{ flex: 1, fontSize: 13 }}>

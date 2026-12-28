@@ -9,6 +9,7 @@
  */
 
 import { findCardBrand, type CardBrand } from '@/lib/cardBrands';
+import { CARD_LOGOS } from '@/lib/cardLogos';
 import * as THREE from 'three';
 import { DESIGN_TOKENS, type CoinStyle } from './experienceConfig';
 import type { LootObjectType } from './types';
@@ -47,18 +48,32 @@ function paintBrandFace(ctx: CanvasRenderingContext2D, brand: CardBrand): void {
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = brand.ink;
-  let size = 112;
-  do {
-    ctx.font = `900 ${size}px system-ui, -apple-system, sans-serif`;
-    size -= 6;
-  } while (ctx.measureText(brand.name).width > 440 && size > 40);
-  ctx.fillText(brand.name, 256, 142);
+  const fitText = (text: string, y: number, from: number, color: string) => {
+    ctx.fillStyle = color;
+    let size = from;
+    do {
+      ctx.font = `900 ${size}px system-ui, -apple-system, sans-serif`;
+      size -= 4;
+    } while (ctx.measureText(text).width > 440 && size > 24);
+    ctx.fillText(text, 256, y);
+  };
 
-  ctx.fillStyle = brand.accent;
-  ctx.fillRect(176, 214, 160, 10);
-  ctx.font = '700 34px system-ui, -apple-system, sans-serif';
-  ctx.fillText('GIFT CARD', 256, 262);
+  const logo = CARD_LOGOS[brand.id];
+  if (logo) {
+    const box = 216;
+    ctx.save();
+    ctx.translate(256 - box / 2, 134 - box / 2);
+    ctx.scale(box / 24, box / 24);
+    ctx.fillStyle = brand.ink;
+    ctx.fill(new Path2D(logo));
+    ctx.restore();
+    fitText(`${brand.name} Gift Card`, 266, 36, brand.accent);
+  } else {
+    fitText(brand.name, 142, 112, brand.ink);
+    ctx.fillStyle = brand.accent;
+    ctx.fillRect(176, 214, 160, 10);
+    fitText('GIFT CARD', 262, 34, brand.accent);
+  }
 
   ctx.strokeStyle = 'rgba(255,255,255,0.85)';
   ctx.lineWidth = 12;

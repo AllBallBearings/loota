@@ -9,6 +9,7 @@
  *   4. Trailhead Victory Podium ("Everything's Looted!" / "Totally Looted!") + Winner Contact Card
  */
 
+import { lootLabel } from '@/lib/cardBrands';
 import { THEME } from '@/lib/themeColors';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -461,7 +462,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
       });
 
       const pin = hunt.pins.find((p) => p.id === pinId);
-      const itemLabel = pin?.objectType === 'giftCard' ? 'Epic Gift Card' : 'Gold Coin';
+      const itemLabel = lootLabel(pin);
 
       let confirmed = false;
       try {

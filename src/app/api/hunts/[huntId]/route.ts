@@ -207,6 +207,7 @@ export async function GET(
         manualStart: true,
         startsAt: true,
         hostNote: true,
+        hideCardBrands: true,
         collectionLimits: { select: { objectType: true, maxPerPlayer: true } },
         // Explicit select: encryptedPayload must never leave the server here.
         prizes: {
@@ -297,6 +298,8 @@ export async function GET(
       pinCount: hunt.pins.length,
       pins: (awaitingStart ? [] : hunt.pins).map(pin => ({
         ...pin,
+        // A surprise hunt never sends the card type to anyone's browser.
+        cardBrand: hunt.hideCardBrands ? null : pin.cardBrand,
         lat: pin.lat ? Number(pin.lat) : undefined,
         lng: pin.lng ? Number(pin.lng) : undefined,
         distanceFt: pin.distanceFt ? Number(pin.distanceFt) : undefined,
@@ -311,7 +314,16 @@ export async function GET(
           collectedAt: c.collectedAt,
         })),
       })),
-      prizes: summarizePrizes(hunt.prizes),
+      prizes: summarizePrizes(
+        // Titles often name the retailer or amount, so they are masked too.
+        hunt.hideCardBrands
+          ? hunt.prizes.map((prize) => ({
+              ...prize,
+              brand: null,
+              title: prize.pinId ? 'Gift Card' : 'Grand Prize Gift Card',
+            }))
+          : hunt.prizes
+      ),
       winnerContact: undefined as { name?: string; phone?: string; email?: string } | undefined,
       creatorContact: undefined as { name?: string; preferred?: string; phone?: string; email?: string } | undefined,
     };

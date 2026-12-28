@@ -11,6 +11,7 @@ import React, { useState } from 'react';
 import { Icons } from '@/components/Icons';
 import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS, type CoinStyle } from '@/lib/ar/experienceConfig';
 import { formatDistanceFeet } from '@/lib/ar/geoMath';
+import { lootLabel } from '@/lib/cardBrands';
 import type {
   ARPinAnchorState,
   ARTelemetry,
@@ -415,7 +416,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   <div className="ar-distance-badge" data-testid="ar-focus-badge">
                     <Icons.Target size={14} weight="fill" color={DESIGN_TOKENS.colors.blaze} />
                     <span>
-                      {focusedAnchor?.objectType === 'giftCard' ? 'Epic Card' : 'Gold Coin'} ·{' '}
+                      {lootLabel(focusedAnchor?.rawPin)} ·{' '}
                       {telemetry?.focusedDistanceMeters !== null &&
                       telemetry?.focusedDistanceMeters !== undefined
                         ? formatDistanceFeet(telemetry.focusedDistanceMeters)
@@ -519,9 +520,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                         }
                       />
                       <span>
-                        {telemetry.horizonFocus.objectType === 'giftCard'
-                          ? 'Epic Card'
-                          : 'Gold Coin'}{' '}
+                        {lootLabel(anchors.find((a) => a.pinId === telemetry.horizonFocus?.pinId)?.rawPin)}{' '}
                         · {formatDistanceFeet(telemetry.horizonFocus.distanceMeters)}
                         {telemetry.horizonFocus.clusterCount > 1
                           ? ` (+${telemetry.horizonFocus.clusterCount - 1} nearby)`

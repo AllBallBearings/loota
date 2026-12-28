@@ -1,3 +1,4 @@
+import { lootLabel } from '../src/lib/cardBrands';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { randomUUID } from 'crypto';
 
@@ -451,4 +452,34 @@ test('the host can rebrand gift cards and replace codes before the start', async
     headers: { 'X-Player-Token': playerToken },
   });
   expect(await reveal.text()).toContain('NEW-CODE');
+});
+
+test('a surprise hunt never tells players the card type or amount', async ({ request }) => {
+  const h = await hunt(
+    request,
+    [{ distanceFt: 5, directionStr: 'N', objectType: 'giftCard', cardBrand: 'starbucks' }],
+    {
+      hideCardBrands: true,
+      prizeTier: 'HOST_SUPPLIED',
+      prizes: [{ pinIndex: 0, title: '$25 Starbucks', brand: 'Starbucks', payload: { code: 'SHH' } }],
+    }
+  );
+  const res = await request.get(`/api/client/hunts/${h.id}`);
+  const body = await res.text();
+  expect(body).not.toMatch(/starbucks|\$25/i);
+  expect(JSON.parse(body).prizes[0].title).toBe('Gift Card');
+
+  const admin = { 'X-Admin-Key': process.env.ADMIN_ACCESS_KEY ?? '' };
+  const host = await (await request.get(`/api/hunts/${h.id}/pins`, { headers: admin })).json();
+  expect(host).toMatchObject({ hideCardBrands: true, pins: [{ cardBrand: 'starbucks' }] });
+
+  // Two pins would keep the hunt open; with one, collecting ends it and reveals the card.
+  const result = await (await collect(request, h.id, h.pinIds[0], await player(request))).json();
+  expect(result.claimedPrize).toMatchObject({ title: '$25 Starbucks', revealPayload: { code: 'SHH' } });
+});
+
+test('loot labels name the card type and fall back to a generic card', () => {
+  expect(lootLabel({ objectType: 'giftCard', cardBrand: 'lego' })).toBe('Lego Gift Card');
+  expect(lootLabel({ objectType: 'giftCard', cardBrand: null })).toBe('Gift Card');
+  expect(lootLabel({ objectType: 'coin' })).toBe('Gold Coin');
 });
