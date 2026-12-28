@@ -40,6 +40,8 @@ interface MapComponentProps {
   mapView?: 'roadmap' | 'satellite';
   onPinSelect?: (pinId: string | null) => void;
   onLocationError?: (message: string) => void;
+  /** Ask for the player's position on load when there are no pins to show. */
+  locateOnLoad?: boolean;
 }
 
 const GOOGLE_MAPS_API_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || '';
@@ -88,6 +90,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
     mapView = 'roadmap',
     onPinSelect,
     onLocationError,
+    locateOnLoad,
   },
   ref
 ) => {
@@ -399,25 +402,28 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
       hasAutoFittedRef.current = true;
       setTimeout(() => fitMapToMarkers(initialMarkers), 100);
     } else if (navigator.geolocation && !pendingUserCenterRef.current) {
-      // Only auto-center silently on mount if geolocation permission is ALREADY granted,
-      // so mobile Safari/Chrome never silently burns or denies location before the user taps "My GPS".
-      if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      const locate = () =>
+        navigator.geolocation.getCurrentPosition(
+          (position) => {
+            applyUserLocationToMap({
+              lat: position.coords.latitude,
+              lng: position.coords.longitude,
+              accuracy: position.coords.accuracy,
+            });
+          },
+          () => {},
+          { enableHighAccuracy: true, maximumAge: 15000, timeout: 6000 }
+        );
+
+      if (locateOnLoad) {
+        locate();
+      } else if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+        // Elsewhere only auto-center if geolocation permission is ALREADY granted,
+        // so mobile Safari/Chrome never silently burns or denies location before the user taps "My GPS".
         void navigator.permissions
           .query({ name: 'geolocation' })
           .then((status) => {
-            if (status.state === 'granted') {
-              navigator.geolocation.getCurrentPosition(
-                (position) => {
-                  applyUserLocationToMap({
-                    lat: position.coords.latitude,
-                    lng: position.coords.longitude,
-                    accuracy: position.coords.accuracy,
-                  });
-                },
-                () => {},
-                { enableHighAccuracy: true, maximumAge: 15000, timeout: 6000 }
-              );
-            }
+            if (status.state === 'granted') locate();
           })
           .catch(() => {});
       }
@@ -430,7 +436,7 @@ const MapComponent = forwardRef<MapComponentRef, MapComponentProps>((
         }
       });
     }
-  }, [addMarker, applyUserLocationToMap, focusOnMarkers, initialMarkers, fitMapToMarkers]);
+  }, [addMarker, applyUserLocationToMap, focusOnMarkers, initialMarkers, fitMapToMarkers, locateOnLoad]);
 
   // Resize observer so Google Maps always paints cleanly on layout transitions
   useEffect(() => {

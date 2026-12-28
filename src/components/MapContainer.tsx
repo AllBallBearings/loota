@@ -74,6 +74,7 @@ const MapContainer: React.FC<MapContainerProps> = ({
         focusOnMarkers={focusOnMarkers}
         onPinSelect={onPinHighlight}
         onLocationError={onLocationError}
+        locateOnLoad
       />
       <LoadingOverlay
         isLoading={isInitialLoading}
