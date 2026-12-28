@@ -3564,6 +3564,12 @@ a {
 /* ---------------- Big play button, host note ---------------- */
 .play-hero { display: grid; gap: 0.5rem; padding: 0.6rem 0.8rem; flex-shrink: 0; }
 .play-hero__btn { width: 100%; min-height: 72px; font-size: 1.6rem; justify-content: center; }
+@media (min-width: 900px) {
+  .play-hero { justify-items: center; }
+  .play-hero__btn { width: auto; min-width: 300px; min-height: 48px; font-size: 1.15rem; }
+  .play-hero__btn svg { width: 20px; height: 20px; }
+  .play-hero .host-note { justify-self: stretch; }
+}
 .host-note {
   margin: 0 0 12px;
   padding: 10px 12px;

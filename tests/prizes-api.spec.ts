@@ -509,6 +509,10 @@ test('a waiting hunt page centers on the player and offers My GPS', async ({ pag
   const h = await hunt(request, [{ lat: 40.1, lng: -74.1 }], { type: 'geolocation', manualStart: true });
   await context.grantPermissions(['geolocation']);
   await context.setGeolocation({ latitude: 35.672, longitude: -78.7518 });
+  // A desktop visitor who was never asked: the page must still ask and center on load.
+  await page.addInitScript(() => {
+    navigator.permissions.query = async () => ({ state: 'prompt' }) as PermissionStatus;
+  });
   // Just enough of Google Maps to record where the map is pointed.
   await page.route(/maps\.googleapis\.com\/maps\/api\/js/, (route) =>
     route.fulfill({
@@ -536,4 +540,8 @@ test('a waiting hunt page centers on the player and offers My GPS', async ({ pag
   await context.setGeolocation({ latitude: 35.68, longitude: -78.76 });
   await page.getByTestId('hunt-my-gps-btn').click();
   await expect.poll(center).toEqual({ lat: 35.68, lng: -78.76 });
+  if (process.env.SHOT) {
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await page.screenshot({ path: process.env.SHOT });
+  }
 });
