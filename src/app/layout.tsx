@@ -38,7 +38,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#F3EFE3",
+  themeColor: "#1A6DFF",
 };
 
 export default function RootLayout({
@@ -50,7 +50,16 @@ export default function RootLayout({
     <html
       lang="en"
       className={`${bricolage.variable} ${jakarta.variable} ${jetbrainsMono.variable}`}
+      suppressHydrationWarning
     >
+      <head>
+        {/* Set the theme before first paint so dark mode does not flash white. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try{document.documentElement.dataset.theme=localStorage.getItem('loota_theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch(e){}`,
+          }}
+        />
+      </head>
       <body className="antialiased">
         {children}
       </body>

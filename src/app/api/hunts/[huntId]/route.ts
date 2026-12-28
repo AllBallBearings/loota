@@ -206,6 +206,7 @@ export async function GET(
         maxParticipants: true,
         manualStart: true,
         startsAt: true,
+        hostNote: true,
         collectionLimits: { select: { objectType: true, maxPerPlayer: true } },
         // Explicit select: encryptedPayload must never leave the server here.
         prizes: {

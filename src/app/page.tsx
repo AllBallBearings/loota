@@ -52,6 +52,7 @@ export default function HuntCreatorStudio() {
   const [generatedUrl, setGeneratedUrl] = useState<string>('');
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
   const [isLoading, setIsLoading] = useState(false);
+  const [hostNote, setHostNote] = useState('');
   const [startDraft, setStartDraft] = useState<StartDraft>(EMPTY_START_DRAFT);
   const [proximityRadiusFt, setProximityRadiusFt] = useState(100);
   const [mapView, setMapView] = useState<'roadmap' | 'satellite'>('roadmap');
@@ -267,6 +268,7 @@ export default function HuntCreatorStudio() {
           pins: huntData.map((pin, i) => ({ ...pin, maxCollections: pinMax[i] })),
           ...prizeFields,
           ...startFields,
+          hostNote,
           proximityRadiusFt: currentHuntType === 'proximity' ? proximityRadiusFt : null,
         }),
       });
@@ -302,6 +304,7 @@ export default function HuntCreatorStudio() {
     prizeDraft,
     pinDrafts,
     startDraft,
+    hostNote,
   ]);
 
   const shareHunt = useCallback(async () => {
@@ -591,6 +594,12 @@ export default function HuntCreatorStudio() {
                     {showError('userName', isUserNameMissing) && (
                       <p className="field__error">Shown to players joining your hunt.</p>
                     )}
+                  </div>
+                  <div className="field">
+                    <label className="field__label" htmlFor="host-note">Note to players (optional)</label>
+                    <textarea id="host-note" className="input" rows={3} maxLength={1000}
+                      placeholder="Stay in the yard. Winner picks dessert!"
+                      value={hostNote} onChange={(e) => setHostNote(e.target.value)} />
                   </div>
                   <StartSetup draft={startDraft} onChange={setStartDraft} />
                 </div>

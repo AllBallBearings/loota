@@ -3,6 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { LootaLogoMark } from './LootaLogo';
+import { ThemeToggle } from './ThemeToggle';
 
 const NAV = [
   { href: '/', label: 'Drop Studio' },
@@ -50,6 +51,8 @@ export const TopBar: React.FC<TopBarProps> = ({
     </Link>
 
     {centerSlot && <div className="topbar__center">{centerSlot}</div>}
+
+    <ThemeToggle className="btn btn--subtle btn--xs topbar__theme" />
 
     <nav className="topnav" aria-label="Primary">
       {NAV.map((item) => (

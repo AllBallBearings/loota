@@ -48,6 +48,7 @@ model Hunt {
   maxParticipants        Int?
   manualStart            Boolean               @default(false)
   startsAt               DateTime?
+  hostNote               String?
   collectionLimits       HuntCollectionLimit[]
   pinCollections         PinCollection[]
   prizes                 Prize[]

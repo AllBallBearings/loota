@@ -1,5 +1,10 @@
 import { test, expect } from '@playwright/test';
 
+// The how-to-play overlay has its own test; skip it here.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
+});
+
 test.describe('Loota Mobile Web AR', () => {
   test('GET /api/config/experience returns Trailhead Arcade tokens and AR config', async ({
     request,
@@ -8,7 +13,7 @@ test.describe('Loota Mobile Web AR', () => {
     expect(res.ok()).toBeTruthy();
     const json = await res.json();
     expect(json.designTokens.themeName).toBe('Trailhead Arcade');
-    expect(json.designTokens.colors.blaze).toBe('#FF5428');
+    expect(json.designTokens.colors.blaze).toBe('#F5333F');
     expect(json.arGameplay.gameplay.focusRangeMeters).toBe(5);
     expect(json.arGameplay.tracking.localLockRadiusMeters).toBe(15);
   });
@@ -140,6 +145,7 @@ test.describe('Loota Mobile Web AR', () => {
     // Validation check: short phone should show error
     await page.getByTestId('ar-join-name').fill('Scout');
     await page.getByTestId('ar-join-phone').fill('555');
+    await page.getByTestId('ar-options').click();
     await page.getByTestId('ar-join-sim-btn').click();
     await expect(page.getByTestId('ar-join-error')).toBeVisible();
 
@@ -172,6 +178,7 @@ test.describe('Loota Mobile Web AR', () => {
       isMobile: true,
       hasTouch: true,
     });
+    await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
 
     // Provide a faithful XR8 runtime stub mirroring @8thwall/engine-binary's pipeline order,
@@ -507,6 +514,7 @@ test.describe('Loota Mobile Web AR', () => {
       isMobile: true,
       hasTouch: true,
     });
+    await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
@@ -1002,6 +1010,7 @@ test.describe('Loota Mobile Web AR', () => {
       isMobile: true,
       hasTouch: true,
     });
+    await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
@@ -1327,6 +1336,7 @@ test.describe('Loota Mobile Web AR', () => {
       isMobile: true,
       hasTouch: true,
     });
+    await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
@@ -1730,6 +1740,7 @@ test.describe('Loota Mobile Web AR', () => {
       isMobile: true,
       hasTouch: true,
     });
+    await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
@@ -2084,6 +2095,7 @@ test.describe('Loota Mobile Web AR', () => {
       isMobile: true,
       hasTouch: true,
     });
+    await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
@@ -2557,6 +2569,7 @@ test.describe('Loota Mobile Web AR', () => {
       isMobile: true,
       hasTouch: true,
     });
+    await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
@@ -2919,6 +2932,7 @@ test.describe('Loota Mobile Web AR', () => {
       userAgent:
         'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/136.0.0.0 Mobile/15E148 Safari/604.1',
     });
+    await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
