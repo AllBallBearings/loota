@@ -10,7 +10,7 @@ import { THEME } from '@/lib/themeColors';
 import React, { useState } from 'react';
 import { Icons } from '@/components/Icons';
 import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS, type CoinStyle } from '@/lib/ar/experienceConfig';
-import { degreesToRadians, formatDistanceFeet } from '@/lib/ar/geoMath';
+import { formatDistanceFeet } from '@/lib/ar/geoMath';
 import type {
   ARPinAnchorState,
   ARTelemetry,
@@ -135,23 +135,16 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
   };
 
   // Heading-up radar geometry (top of dish = camera look direction)
-  const activeAnchors = anchors.filter((a) => !a.collected);
-  const camYawRad = telemetry?.cameraSlamYawRad ?? 0;
-  const cosCam = Math.cos(camYawRad);
-  const sinCam = Math.sin(camYawRad);
-  const maxPinDist = activeAnchors.reduce((acc, a) => {
-    if (!telemetry) return acc;
-    const d = Math.hypot(
-      a.worldPos.x - telemetry.cameraPosition.x,
-      a.worldPos.z - telemetry.cameraPosition.z
-    );
-    return Math.max(acc, d);
-  }, 0);
+  const radarBlips = telemetry?.radar.blips ?? [];
+  const maxPinDist = radarBlips.reduce(
+    (acc, p) => Math.max(acc, Math.hypot(p.right, p.forward)),
+    0
+  );
   const radarMaxRange = Math.max(25, Math.min(140, maxPinDist * 1.15));
 
-  const effectiveYawRad = degreesToRadians(telemetry?.yawOffsetDeg ?? 0);
-  const northRight = -Math.sin(effectiveYawRad + camYawRad);
-  const northFwd = Math.cos(effectiveYawRad + camYawRad);
+  const radarHeadingRad = telemetry?.radar.headingRad ?? 0;
+  const northRight = -Math.sin(radarHeadingRad);
+  const northFwd = Math.cos(radarHeadingRad);
   const northX = 50 + northRight * 39;
   const northY = 50 - northFwd * 39;
 
@@ -377,27 +370,19 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                     </text>
 
                     {/* Heading-up pin dots relative to live camera look direction */}
-                    {activeAnchors.map((a) => {
-                      const dx = a.worldPos.x - telemetry.cameraPosition.x;
-                      const dz = a.worldPos.z - telemetry.cameraPosition.z;
-                      const rightMeters = dx * cosCam + dz * sinCam;
-                      const fwdMeters = dx * sinCam - dz * cosCam;
-                      const horizDist = Math.hypot(rightMeters, fwdMeters);
-                      const clampScale = horizDist > radarMaxRange ? radarMaxRange / horizDist : 1;
-                      const cx = 50 + ((rightMeters * clampScale) / radarMaxRange) * 40;
-                      const cy = 50 - ((fwdMeters * clampScale) / radarMaxRange) * 40;
-                      const fill =
-                        a.objectType === 'giftCard'
-                          ? THEME.epicBright
-                          : THEME.gold;
+                    {radarBlips.map((p) => {
+                      const dist = Math.hypot(p.right, p.forward);
+                      const scale =
+                        (dist > radarMaxRange ? radarMaxRange / dist : 1) * (40 / radarMaxRange);
                       return (
                         <circle
-                          key={a.pinId}
-                          data-pin-id={a.pinId}
-                          cx={cx}
-                          cy={cy}
-                          r={a.pinId === telemetry.focusedPinId ? 5.5 : 4.2}
-                          fill={fill}
+                          key={p.pinId}
+                          data-pin-id={p.pinId}
+                          cx={50 + p.right * scale}
+                          cy={50 - p.forward * scale}
+                          r={p.pinId === telemetry.focusedPinId ? 5.5 : 4.2}
+                          fill={p.objectType === 'giftCard' ? THEME.epicBright : THEME.gold}
+                          fillOpacity={telemetry.radar.live ? 1 : 0.6}
                           stroke={DESIGN_TOKENS.colors.ink}
                           strokeWidth="1.5"
                         />

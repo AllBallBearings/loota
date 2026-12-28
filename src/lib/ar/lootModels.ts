@@ -8,6 +8,7 @@
  *  - Perceptual Grounding: Soft radial ground light-pool shadow + distant horizon light shaft.
  */
 
+import { findCardBrand, type CardBrand } from '@/lib/cardBrands';
 import * as THREE from 'three';
 import { DESIGN_TOKENS, type CoinStyle } from './experienceConfig';
 import type { LootObjectType } from './types';
@@ -37,12 +38,41 @@ function createSoftRadialTexture(innerRgba: string, outerRgba: string, size = 12
   return tex;
 }
 
-function createGiftCardFaceTexture(): THREE.CanvasTexture {
+function paintBrandFace(ctx: CanvasRenderingContext2D, brand: CardBrand): void {
+  const grad = ctx.createLinearGradient(0, 0, 512, 320);
+  grad.addColorStop(0, brand.from);
+  grad.addColorStop(1, brand.to);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 320);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = brand.ink;
+  let size = 112;
+  do {
+    ctx.font = `900 ${size}px system-ui, -apple-system, sans-serif`;
+    size -= 6;
+  } while (ctx.measureText(brand.name).width > 440 && size > 40);
+  ctx.fillText(brand.name, 256, 142);
+
+  ctx.fillStyle = brand.accent;
+  ctx.fillRect(176, 214, 160, 10);
+  ctx.font = '700 34px system-ui, -apple-system, sans-serif';
+  ctx.fillText('GIFT CARD', 256, 262);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth = 12;
+  ctx.strokeRect(12, 12, 488, 296);
+}
+
+function createGiftCardFaceTexture(brand?: CardBrand): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 320;
   const ctx = canvas.getContext('2d');
-  if (ctx) {
+  if (ctx && brand) {
+    paintBrandFace(ctx, brand);
+  } else if (ctx) {
     // Iridescent Epic Purple -> Magenta gradient matching STYLE_GUIDE.md
     const grad = ctx.createLinearGradient(0, 0, 512, 320);
     grad.addColorStop(0, DESIGN_TOKENS.colors.epicBright);
@@ -248,7 +278,7 @@ export function createTrailheadCoinMesh(style: CoinStyle = 'classic'): THREE.Gro
   return root;
 }
 
-export function createTrailheadGiftCardMesh(): THREE.Group {
+export function createTrailheadGiftCardMesh(brand?: CardBrand): THREE.Group {
   const root = new THREE.Group();
   root.name = 'trailhead_giftcard';
 
@@ -256,19 +286,20 @@ export function createTrailheadGiftCardMesh(): THREE.Group {
   const height = 0.28;
   const depth = 0.022;
 
-  const faceTex = createGiftCardFaceTexture();
+  const faceTex = createGiftCardFaceTexture(brand);
   const edgeMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(DESIGN_TOKENS.colors.epicDark),
+    color: new THREE.Color(brand?.to ?? DESIGN_TOKENS.colors.epicDark),
     metalness: 0.55,
     roughness: 0.3,
     fog: false,
   });
   const faceMat = new THREE.MeshStandardMaterial({
     map: faceTex,
-    metalness: 0.42,
-    roughness: 0.22,
-    emissive: new THREE.Color(DESIGN_TOKENS.colors.epic),
-    emissiveIntensity: 0.16,
+    metalness: brand ? 0.1 : 0.42,
+    roughness: brand ? 0.45 : 0.22,
+    emissive: new THREE.Color(brand ? 0xffffff : DESIGN_TOKENS.colors.epic),
+    emissiveMap: brand ? faceTex : null,
+    emissiveIntensity: brand ? 0.35 : 0.16,
     fog: false,
   });
 
@@ -282,6 +313,8 @@ export function createTrailheadGiftCardMesh(): THREE.Group {
     faceMat,
   ]);
   root.add(cardMesh);
+  // A ribbon would cover the brand name.
+  if (brand) return root;
 
   // Raised metallic gold cross-ribbon (horizontal + vertical)
   const ribbonMat = new THREE.MeshStandardMaterial({
@@ -595,17 +628,19 @@ export function disposeLootResources(root: THREE.Object3D): void {
 export function createLootEntityBundle(
   objectType: LootObjectType,
   coinStyle: CoinStyle,
-  templates: Map<string, THREE.Group>
+  templates: Map<string, THREE.Group>,
+  cardBrand?: string | null
 ): LootEntityBundle {
   const root = new THREE.Group();
   const isEpic = objectType === 'giftCard';
 
   // Clone only transforms. Extruded geometry, materials and gift card faces
   // are expensive to build and identical for every pin of a given style.
-  const key = isEpic ? 'giftCard' : coinStyle;
+  const brand = isEpic ? findCardBrand(cardBrand) : undefined;
+  const key = isEpic ? `giftCard:${brand?.id ?? ''}` : coinStyle;
   let template = templates.get(key);
   if (!template) {
-    template = isEpic ? createTrailheadGiftCardMesh() : createTrailheadCoinMesh(coinStyle);
+    template = isEpic ? createTrailheadGiftCardMesh(brand) : createTrailheadCoinMesh(coinStyle);
     templates.set(key, template);
   }
   const visual = template.clone();

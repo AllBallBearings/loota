@@ -352,6 +352,15 @@ test('studio publishes a gift card hunt and the player sees the code on collect'
   await page.locator('#creator-email').fill(`${unique}@example.test`);
   await page.getByRole('button', { name: /Prizes & Limits/ }).click();
   await page.locator('#prize-tier').selectOption('HOST_SUPPLIED');
+  const brand = page.getByRole('combobox', { name: 'Pin 1 card brand' });
+  await brand.click();
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText([
+    'Any gift card', 'Amazon', 'Chipotle', 'DoorDash', 'Lego', 'Mastercard', 'Starbucks', 'Target', 'Visa',
+  ]);
+  await brand.fill('star');
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['Starbucks']);
+  await brand.press('Enter');
+  await expect(brand).toHaveValue('Starbucks');
   await page.getByLabel('Pin 1 codes').fill('UI-CODE-42');
 
   const created = page.waitForResponse((r) => r.url().endsWith('/api/hunts') && r.request().method() === 'POST');
@@ -401,4 +410,45 @@ test('new players see how to play, the host note and what to allow', async ({ pa
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+});
+
+test('the host can rebrand gift cards and replace codes before the start', async ({ request }) => {
+  const pin = { distanceFt: 5, directionStr: 'N', x: 0, y: -10, objectType: 'giftCard', cardBrand: 'target' };
+  const h = await hunt(request, [pin], {
+    manualStart: true,
+    prizeTier: 'HOST_SUPPLIED',
+    prizes: [{ pinIndex: 0, title: 'Target Card', brand: 'Target', payload: { code: 'OLD-CODE' } }],
+  });
+  const admin = { 'X-Admin-Key': process.env.ADMIN_ACCESS_KEY ?? '' };
+  const url = `/api/hunts/${h.id}/pins`;
+
+  const before = await (await request.get(url, { headers: admin })).json();
+  expect(before.pins[0]).toMatchObject({ cardBrand: 'target', codeCount: 1 });
+  expect(JSON.stringify(before)).not.toContain('OLD-CODE');
+
+  const [card] = before.pins;
+  const tooMany = await request.put(url, { headers: admin, data: { pins: [{ ...card, codes: ['a', 'b'] }] } });
+  expect(tooMany.status()).toBe(400);
+  const saved = await request.put(url, {
+    headers: admin,
+    data: { pins: [{ ...card, cardBrand: 'visa', prizeTitle: '$25 Visa', codes: ['NEW-CODE'] }] },
+  });
+  expect(saved.status(), await saved.text()).toBe(200);
+
+  // Saving again without codes keeps them
+  const after = await (await request.get(url, { headers: admin })).json();
+  expect(after.pins[0]).toMatchObject({ cardBrand: 'visa', prizeTitle: '$25 Visa', codeCount: 1 });
+  expect((await request.put(url, { headers: admin, data: { pins: after.pins } })).status()).toBe(200);
+
+  await request.post(`/api/hunts/${h.id}/start`, { headers: admin });
+  const winner = await player(request);
+  const { playerToken } = await (
+    await request.post(`/api/client/hunts/${h.id}/participants`, { data: { userId: winner } })
+  ).json();
+  const result = await (await collect(request, h.id, card.id, winner)).json();
+  await request.post(`/api/hunts/${h.id}/end`, { headers: admin });
+  const reveal = await request.get(`/api/prizes/${result.claimedPrize.id}/reveal?userId=${winner}`, {
+    headers: { 'X-Player-Token': playerToken },
+  });
+  expect(await reveal.text()).toContain('NEW-CODE');
 });

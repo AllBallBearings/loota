@@ -1,6 +1,8 @@
 'use client';
 
 import React from 'react';
+import { CardBrandSelect } from './CardBrandSelect';
+import { findCardBrand } from '@/lib/cardBrands';
 import { AFFILIATE_PARTNERS } from '@/lib/affiliate-partners';
 import type { PrizeTier } from '@/types/hunt';
 
@@ -9,6 +11,7 @@ export interface PinPrizeDraft {
   title: string;
   /** One gift card code or claim link per line. */
   codes: string;
+  brand?: string;
 }
 
 export interface PrizeDraft {
@@ -18,6 +21,7 @@ export interface PrizeDraft {
   maxCoins: string;
   grandTitle: string;
   grandCode: string;
+  grandBrand?: string;
 }
 
 export const EMPTY_PIN_DRAFT: PinPrizeDraft = { max: 1, title: '', codes: '' };
@@ -46,12 +50,17 @@ export function buildPrizeRequest(
       const entry = pinDrafts[pinIndex] ?? EMPTY_PIN_DRAFT;
       const codes = lines(entry.codes);
       if (codes.length > entry.max) throw new Error(`Pin ${pinIndex + 1} has more codes than collectors.`);
+      const brand = findCardBrand(entry.brand)?.name;
       for (const code of codes) {
-        prizes.push({ pinIndex, title: entry.title.trim() || 'Gift Card', payload: toPayload(code) });
+        prizes.push({ pinIndex, brand, title: entry.title.trim() || `${brand ? `${brand} ` : ''}Gift Card`, payload: toPayload(code) });
       }
     });
     if (draft.grandCode.trim()) {
-      prizes.push({ title: draft.grandTitle.trim() || 'Grand Prize Gift Card', payload: toPayload(draft.grandCode.trim()) });
+      prizes.push({
+        brand: findCardBrand(draft.grandBrand)?.name,
+        title: draft.grandTitle.trim() || 'Grand Prize Gift Card',
+        payload: toPayload(draft.grandCode.trim()),
+      });
     }
     if (!prizes.length) throw new Error('Paste at least one gift card code or claim link.');
   }
@@ -64,6 +73,7 @@ export function buildPrizeRequest(
     prizes,
     collectionLimits: [...limit('giftCard', draft.maxGiftCards), ...limit('coin', draft.maxCoins)],
     pinMax: pins.map((_, i) => pinDrafts[i]?.max ?? 1),
+    cardBrands: pins.map((pin, i) => (pin.objectType === 'giftCard' ? pinDrafts[i]?.brand : undefined)),
   };
 }
 
@@ -134,6 +144,8 @@ export function PrizeSetup({
           </p>
           <div className="field">
             <label className="field__label" htmlFor="grand-title">Grand prize for the most coins (optional)</label>
+            <CardBrandSelect label="Grand prize card brand" value={draft.grandBrand ?? ''}
+              onChange={(grandBrand) => onChange({ grandBrand })} />
             <input id="grand-title" className="input" placeholder="$25 Starbucks Gift Card" value={draft.grandTitle}
               onChange={(e) => onChange({ grandTitle: e.target.value })} />
             <input aria-label="Grand prize code or claim link" className="input" placeholder="Code or https:// claim link"
@@ -157,6 +169,10 @@ export function PrizeSetup({
               onChange={(e) =>
                 onPinChange(index, { max: Math.min(1000, Math.max(1, Math.floor(Number(e.target.value)) || 1)) })
               } />
+            {isGift && (
+              <CardBrandSelect label={`Pin ${index + 1} card brand`} value={entry.brand ?? ''}
+                onChange={(brand) => onPinChange(index, { brand })} />
+            )}
             {isGift && draft.tier !== 'FOR_FUN' && (
               <>
                 <input aria-label={`Pin ${index + 1} prize title`} className="input" placeholder="$10 Coffee Card"

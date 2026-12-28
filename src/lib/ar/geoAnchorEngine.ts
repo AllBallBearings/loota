@@ -32,6 +32,13 @@ import {
 } from './geoMath';
 import type { ARPinAnchorState, GpsFix, LootObjectType } from './types';
 
+/** Seconds after placement during which the compass is followed closely. */
+const COMPASS_SETTLE_SEC = 5;
+/** Once settled: averaging window, ignored error and fastest map rotation. */
+const COMPASS_AVERAGE_SEC = 20;
+const SETTLED_DEADBAND_DEG = 10;
+const SETTLED_MAX_DEG_PER_SEC = 2;
+
 function resolveObjectType(pin: PinData): LootObjectType {
   if (pin.objectType === 'giftCard') return 'giftCard';
   if (pin.objectType === 'dollarSign') return 'dollarSign';
@@ -57,6 +64,10 @@ export class GeoAnchorEngine {
   private smoothedPhoneY = 0;
   private baseHoverY = 0;
   private hasInitializedOrigin = false;
+
+  // Long-memory average of (compass - camera yaw), used once placement settles
+  private northSin = 0;
+  private northCos = 0;
 
   // Clockwise azimuth of SLAM -Z relative to True North (radians)
   private baseSlamToNorthYawRad = 0;
@@ -195,6 +206,31 @@ export class GeoAnchorEngine {
     const deltaRad = shortestAngleDeltaRad(this.baseSlamToNorthYawRad, targetSlamYaw);
     const absDeltaDeg = Math.abs(radiansToDegrees(deltaRad));
 
+    const accuracyWeight = headingAccuracyDeg <= 22 ? 1.0 : headingAccuracyDeg <= 38 ? 0.7 : 0.4;
+
+    // Once placed, never chase individual compass samples: indoors they swing by
+    // tens of degrees. Follow a long average, slowly, so loot stays put.
+    if (!this.walkCalibrated && this.placementAge >= COMPASS_SETTLE_SEC) {
+      const alpha = Math.min(1, (dtSec / COMPASS_AVERAGE_SEC) * accuracyWeight);
+      this.northSin += (Math.sin(targetSlamYaw) - this.northSin) * alpha;
+      this.northCos += (Math.cos(targetSlamYaw) - this.northCos) * alpha;
+      const error = shortestAngleDeltaRad(
+        this.baseSlamToNorthYawRad,
+        Math.atan2(this.northSin, this.northCos)
+      );
+      if (Math.abs(radiansToDegrees(error)) <= SETTLED_DEADBAND_DEG) return;
+      const maxStep = degreesToRadians(SETTLED_MAX_DEG_PER_SEC) * dtSec;
+      const oldYaw = this.getEffectiveYawRad();
+      this.baseSlamToNorthYawRad = normalizeAngleRad(
+        this.baseSlamToNorthYawRad + Math.max(-maxStep, Math.min(maxStep, error))
+      );
+      this.rotateWorldFrameAroundCamera(oldYaw, this.getEffectiveYawRad(), cameraPosition, true);
+      return;
+    }
+    // Seed the average with the settled heading.
+    this.northSin = Math.sin(this.baseSlamToNorthYawRad);
+    this.northCos = Math.cos(this.baseSlamToNorthYawRad);
+
     // 3° deadband eliminates high-frequency magnetometer micro-jitter
     if (absDeltaDeg <= 3.0) {
       this.sustainedCompassMismatchSec = 0;
@@ -227,7 +263,6 @@ export class GeoAnchorEngine {
       this.sustainedCompassMismatchSec = 0;
     }
 
-    const accuracyWeight = headingAccuracyDeg <= 22 ? 1.0 : headingAccuracyDeg <= 38 ? 0.7 : 0.4;
     const gainPerSec = (absDeltaDeg > 20 ? 3.6 : 2.6) * accuracyWeight;
     const maxStepRad = degreesToRadians(140) * dtSec;
     const stepRad = Math.max(
@@ -238,9 +273,8 @@ export class GeoAnchorEngine {
     const oldYaw = this.getEffectiveYawRad();
     this.baseSlamToNorthYawRad = normalizeAngleRad(this.baseSlamToNorthYawRad + stepRad);
     const newYaw = this.getEffectiveYawRad();
-    // Allow startup compass convergence. Once settled, drift correction
-    // only affects distant pins. Manual controls can always realign all pins.
-    this.rotateWorldFrameAroundCamera(oldYaw, newYaw, cameraPosition, this.placementAge < 1.25);
+    // Rotate near and far pins together so their arrangement never distorts.
+    this.rotateWorldFrameAroundCamera(oldYaw, newYaw, cameraPosition, true);
   }
 
   /**
@@ -414,6 +448,32 @@ export class GeoAnchorEngine {
       headingDeg,
       resetManualOffset: true,
     });
+  }
+
+  /**
+   * Call with the first pose after a tracking loss. SLAM may come back with a
+   * shifted origin; an implausibly large jump moves the whole map along with the
+   * camera so every pin keeps its place relative to the player.
+   */
+  public resumeTracking(
+    previous: THREE.Vector3,
+    current: THREE.Vector3,
+    gapSec: number
+  ): void {
+    if (!this.hasInitializedOrigin) return;
+    const dx = current.x - previous.x;
+    const dz = current.z - previous.z;
+    if (Math.hypot(dx, dz) <= 1.5 + 1.5 * gapSec) return;
+    this.originCameraPos.x += dx;
+    this.originCameraPos.z += dz;
+    for (const anchor of this.anchors.values()) {
+      anchor.worldPos.x += dx;
+      anchor.worldPos.z += dz;
+    }
+    this.walkStartGps = null;
+    this.walkPathLengthMeters = 0;
+    this.hasWalkSampleSlam = false;
+    this.pendingLargeYawRad = null;
   }
 
   /**

@@ -223,6 +223,7 @@ export async function GET(
             x: true,
             y: true,
             objectType: true,
+            cardBrand: true,
             order: true,
             collectedByUserId: true,
             collectedAt: true,

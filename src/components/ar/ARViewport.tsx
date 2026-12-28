@@ -9,6 +9,7 @@ import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type { HuntData } from '@/types/hunt';
 import { AR_GAMEPLAY_CONFIG, type CoinStyle } from '@/lib/ar/experienceConfig';
+import { RadarTracker } from '@/lib/ar/radar';
 import { GeoAnchorEngine } from '@/lib/ar/geoAnchorEngine';
 import {
   createDebugHorizonRing,
@@ -53,6 +54,9 @@ export interface ARViewportProps {
   onProviderResolved?: (mode: ARTrackingMode, fallbackReason?: string) => void;
   onCameraFrozenChange?: (frozen: boolean, reason?: string) => void;
 }
+
+/** How long loot stays on screen after camera tracking drops. */
+const TRACKING_GRACE_SEC = 1;
 
 interface ActiveEntityRecord {
   pinId: string;
@@ -231,6 +235,9 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     let renderedStyle = coinStyleRef.current;
     let aligned = false;
     let stableSeconds = 0;
+    let lostSec = 0;
+    const lastTrackedPos = new THREE.Vector3();
+    const radar = new RadarTracker();
     let gpsWarmupElapsedSec = 0;
     let lowLightLimitedSec = 0;
     let loweredPhoneSec = 0;
@@ -340,6 +347,8 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       resetFocus();
       providerRef.current?.recenter();
       engine.recenter();
+      radar.reset();
+      lostSec = 0;
       for (const id of entities.keys()) removeEntity(id);
       aligned = false;
       stableSeconds = 0;
@@ -518,7 +527,19 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       }
       if (waiting) {
         resetFocus();
-        for (const rec of entities.values()) rec.bundle.root.visible = false;
+        // Ride out momentary tracking blips; hide loot only if the loss persists.
+        const hideNow =
+          !aligned || cameraFrozen || pocketSleeping || lostSec >= TRACKING_GRACE_SEC;
+        if (hideNow) {
+          for (const rec of entities.values()) rec.bundle.root.visible = false;
+        }
+        lostSec += dt;
+      } else {
+        if (aligned && lostSec > 0) {
+          engine.resumeTracking(lastTrackedPos, camera.position, lostSec);
+        }
+        lostSec = 0;
+        lastTrackedPos.copy(camera.position);
       }
       if (renderedStyle !== coinStyleRef.current) {
         renderedStyle = coinStyleRef.current;
@@ -560,7 +581,12 @@ export const ARViewport: React.FC<ARViewportProps> = ({
 
         let rec = entities.get(anchor.pinId);
         if (!rec) {
-          const bundle = createLootEntityBundle(anchor.objectType, renderedStyle, templates);
+          const bundle = createLootEntityBundle(
+            anchor.objectType,
+            renderedStyle,
+            templates,
+            anchor.rawPin.cardBrand
+          );
           bundle.root.position.set(anchor.worldPos.x, anchor.worldPos.y, anchor.worldPos.z);
           scene.add(bundle.root);
           rec = {
@@ -1018,8 +1044,31 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         lastTelemetryStateKey = telemetryStateKey;
         lastTelemetryPush = nowMs;
         const activeAnchors = anchors.filter((a) => !a.collected);
+        const radarState = radar.update({
+          live: !waiting,
+          anchors: waiting ? engine.getAnchors() : anchors,
+          pins: pinsRef.current,
+          collectedIds: externalCollectedRef.current,
+          cameraPosition: camera.position,
+          cameraYawRad,
+          yawOffsetRad: degreesToRadians(engine.getSlamToNorthYawDeg()),
+          compassDeg: headingDeg,
+          gpsFix,
+        });
+        // Keep the needle and distance readout useful while tracking recovers.
+        if (waiting) {
+          for (const blip of radarState.blips) {
+            const distance = Math.hypot(blip.right, blip.forward);
+            if (distance < nearestDist) {
+              nearestDist = distance;
+              nearestPinId = blip.pinId;
+              smoothedBearingRad = Math.atan2(blip.right, blip.forward);
+            }
+          }
+        }
         const telemetryPayload: ARTelemetry = {
           provider: activeMode,
+          radar: radarState,
           status: effectiveStatus,
           statusDetail: waiting || statusDetail,
           manualNorth: !simulated && !lastHeadingTime && !engine.isWalkCalibrated(),

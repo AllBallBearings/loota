@@ -1,8 +1,12 @@
+import { randomUUID } from 'crypto';
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdminRequest } from '@/lib/adminAuth';
 import { isAwaitingStart } from '@/lib/huntStart';
+import { CARD_BRANDS, findCardBrand } from '@/lib/cardBrands';
+import { encryptPrizePayload, hasPrizeKey } from '@/lib/prize-crypto';
 import { HttpError } from '@/lib/prizes/rules';
+import type { Prisma } from '@prisma/client';
 
 type Context = { params: Promise<{ huntId: string }> };
 type PinInput = Record<string, unknown>;
@@ -17,6 +21,61 @@ function position(type: string, pin: PinInput) {
   if (type === 'geolocation') return { lat: Number(pin.lat), lng: Number(pin.lng) };
   if (typeof pin.directionStr !== 'string' || !pin.directionStr) throw new HttpError(400, 'Every pin needs a direction');
   return { distanceFt: Number(pin.distanceFt), directionStr: pin.directionStr, x: Number(pin.x), y: Number(pin.y) };
+}
+
+interface PrizeEdit {
+  title?: string;
+  codes: string[];
+}
+
+function prizeEdit(raw: Record<string, unknown>): PrizeEdit {
+  const title = typeof raw.prizeTitle === 'string' ? raw.prizeTitle.trim().slice(0, 120) : undefined;
+  const codes = Array.isArray(raw.codes)
+    ? raw.codes.map((code) => (typeof code === 'string' ? code.trim() : '')).filter(Boolean)
+    : [];
+  if (codes.some((code) => code.length > (/^https:\/\//i.test(code) ? 1000 : 200))) {
+    throw new HttpError(400, 'A gift card code or link is too long');
+  }
+  return { title: title || undefined, codes };
+}
+
+/**
+ * Renames, rebrands or replaces the codes of one gift card slot (a pin, or the
+ * grand prize when `pinId` is null). Stored codes are never sent back to anyone,
+ * so leaving `codes` empty keeps them.
+ */
+async function savePrizes(
+  tx: Prisma.TransactionClient,
+  hunt: { id: string; prizeTier: string },
+  pinId: string | null,
+  brandName: string | null,
+  { title, codes }: PrizeEdit
+) {
+  const where = { huntId: hunt.id, pinId, status: 'AVAILABLE' as const };
+  const current = await tx.prize.findMany({ where, orderBy: { createdAt: 'asc' } });
+  const nextTitle = title ?? current[0]?.title ?? `${brandName ? `${brandName} ` : ''}Gift Card`;
+
+  if (!codes.length) {
+    if (current.length) await tx.prize.updateMany({ where, data: { title: nextTitle, brand: brandName } });
+    return;
+  }
+  if (hunt.prizeTier === 'FOR_FUN') throw new HttpError(400, 'For Fun hunts cannot carry prizes');
+  if (!hasPrizeKey()) throw new HttpError(503, 'Gift card prizes are not configured on this server');
+
+  await tx.prize.deleteMany({ where });
+  const rewardGroupId = current[0]?.rewardGroupId ?? randomUUID();
+  await tx.prize.createMany({
+    data: codes.map((code) => ({
+      huntId: hunt.id,
+      pinId,
+      title: nextTitle,
+      brand: brandName,
+      rewardGroupId,
+      fulfillmentType: 'CREATOR_CODE' as const,
+      encryptedPayload: encryptPrizePayload(/^https:\/\//i.test(code) ? { claimUrl: code } : { code }),
+      verificationLevel: hunt.prizeTier === 'VERIFIED' ? ('ADMIN_VERIFIED' as const) : ('UNVERIFIED' as const),
+    })),
+  });
 }
 
 /**
@@ -37,7 +96,10 @@ export async function GET(request: NextRequest, { params }: Context) {
   try {
     const hunt = await prisma.hunt.findUnique({
       where: { id: huntId },
-      include: { pins: { orderBy: { order: 'asc' }, include: { prizes: { select: { id: true } } } } },
+      include: {
+        pins: { orderBy: { order: 'asc' }, include: { prizes: { select: { title: true } } } },
+        prizes: { where: { pinId: null }, select: { title: true, brand: true } },
+      },
     });
     if (!hunt) return NextResponse.json({ error: 'Hunt not found' }, { status: 404 });
     return NextResponse.json(
@@ -54,8 +116,19 @@ export async function GET(request: NextRequest, { params }: Context) {
           x: toNumber(pin.x),
           y: toNumber(pin.y),
           objectType: pin.objectType,
+          cardBrand: pin.cardBrand,
+          maxCollections: pin.maxCollections,
           hasPrize: pin.prizes.length > 0,
+          prizeTitle: pin.prizes[0]?.title ?? '',
+          codeCount: pin.prizes.length,
         })),
+        grandPrize: hunt.prizes.length
+          ? {
+              title: hunt.prizes[0].title,
+              cardBrand: CARD_BRANDS.find((brand) => brand.name === hunt.prizes[0].brand)?.id ?? null,
+              codeCount: hunt.prizes.length,
+            }
+          : null,
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );
@@ -69,8 +142,11 @@ export async function GET(request: NextRequest, { params }: Context) {
  * @swagger
  * /api/hunts/{huntId}/pins:
  *   put:
- *     summary: Move, add or remove pins before the hunt starts
- *     description: Send the full pin list. Pins with an id are moved, others are added, missing ones are removed.
+ *     summary: Move, add or remove pins and edit gift cards before the hunt starts
+ *     description: >
+ *       Send the full pin list. Pins with an id are moved, others are added, missing ones are removed.
+ *       Gift card pins accept cardBrand, prizeTitle and codes (codes replace the stored ones; omit to keep them).
+ *       grandPrize accepts the same three fields.
  *     responses:
  *       200:
  *         description: Saved.
@@ -121,12 +197,31 @@ export async function PUT(request: NextRequest, { params }: Context) {
         for (const [order, pin] of input.entries()) {
           const data = { ...position(hunt.type, pin), order };
           if (typeof pin.id === 'string') {
-            await tx.pin.update({ where: { id: pin.id }, data });
+            const stored = existing.get(pin.id)!;
+            const isGift = stored.objectType === 'giftCard';
+            const brand = isGift && pin.cardBrand !== undefined ? findCardBrand(pin.cardBrand) : undefined;
+            await tx.pin.update({
+              where: { id: pin.id },
+              data: { ...data, ...(isGift && pin.cardBrand !== undefined && { cardBrand: brand?.id ?? null }) },
+            });
+            if (!isGift) continue;
+            const edit = prizeEdit(pin);
+            if (stored.maxCollections !== null && edit.codes.length > stored.maxCollections) {
+              throw new HttpError(400, `Pin ${order + 1} has more codes than collectors`);
+            }
+            const brandId = pin.cardBrand !== undefined ? brand?.id : stored.cardBrand;
+            await savePrizes(tx, hunt, pin.id, findCardBrand(brandId)?.name ?? null, edit);
           } else {
             // Prize hunts can only gain coins here: a new gift card pin would have no code.
             const objectType = hunt.prizeTier === 'FOR_FUN' && pin.objectType === 'giftCard' ? 'giftCard' : 'coin';
-            await tx.pin.create({ data: { ...data, huntId, objectType } });
+            const cardBrand = objectType === 'giftCard' ? findCardBrand(pin.cardBrand)?.id ?? null : null;
+            await tx.pin.create({ data: { ...data, huntId, objectType, cardBrand } });
           }
+        }
+
+        if (body.grandPrize && typeof body.grandPrize === 'object') {
+          const grand = body.grandPrize as Record<string, unknown>;
+          await savePrizes(tx, hunt, null, findCardBrand(grand.cardBrand)?.name ?? null, prizeEdit(grand));
         }
       },
       { maxWait: 10000, timeout: 30000 }

@@ -2,6 +2,7 @@ import { parseStartConfig } from '@/lib/huntStart';
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdminRequest } from '@/lib/adminAuth';
+import { findCardBrand } from '@/lib/cardBrands';
 import { HttpError, parsePrizeConfig } from '@/lib/prizes/rules';
 
 /**
@@ -341,7 +342,7 @@ export async function POST(request: NextRequest) {
           },
         },
         pins: {
-          create: pins.map((pin: { lat?: string; lng?: string; distanceFt?: string; directionStr?: string; x?: string; y?: string; objectType?: string }, index: number) => ({
+          create: pins.map((pin: { lat?: string; lng?: string; distanceFt?: string; directionStr?: string; x?: string; y?: string; objectType?: string; cardBrand?: string }, index: number) => ({
             lat: pin.lat !== undefined ? parseFloat(pin.lat) : null,
             lng: pin.lng !== undefined ? parseFloat(pin.lng) : null,
             distanceFt: pin.distanceFt !== undefined ? parseFloat(pin.distanceFt) : null,
@@ -349,6 +350,7 @@ export async function POST(request: NextRequest) {
             x: pin.x !== undefined ? parseFloat(pin.x) : null,
             y: pin.y !== undefined ? parseFloat(pin.y) : null,
             objectType: pin.objectType || 'coin',
+            cardBrand: pin.objectType === 'giftCard' ? findCardBrand(pin.cardBrand)?.id ?? null : null,
             order: index,
             maxCollections: config.pinMax[index],
           })),

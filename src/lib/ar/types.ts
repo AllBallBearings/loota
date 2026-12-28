@@ -70,7 +70,23 @@ export interface ARHorizonFocusInfo {
   clusterCount: number;
 }
 
+export interface ARRadarBlip {
+  pinId: string;
+  objectType: string;
+  /** Meters relative to the player, heading-up. */
+  right: number;
+  forward: number;
+}
+
+export interface ARRadarState {
+  /** False while blips are estimated from the last lock or raw GPS. */
+  live: boolean;
+  headingRad: number;
+  blips: ARRadarBlip[];
+}
+
 export interface ARTelemetry {
+  radar: ARRadarState;
   provider: ARTrackingMode;
   status: ARTrackingStatus;
   statusDetail: string;
