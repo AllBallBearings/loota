@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import MapComponent, { MapComponentRef, MapMarker } from './MapComponent';
+import { CardCodeFields } from './CardCodeFields';
 import { CardBrandSelect } from './CardBrandSelect';
 import ProximityComponent, { ProximityComponentRef, ProximityMarkerData } from './ProximityComponent';
 
@@ -13,7 +14,7 @@ interface CardFields {
   newCodes?: string;
 }
 
-type EditorPin = Partial<MapMarker> & Partial<ProximityMarkerData> & CardFields & { hasPrize?: boolean };
+type EditorPin = Partial<MapMarker> & Partial<ProximityMarkerData> & CardFields & { hasPrize?: boolean; maxCollections?: number | null };
 
 interface GrandPrize {
   title: string;
@@ -22,7 +23,7 @@ interface GrandPrize {
   newCodes?: string;
 }
 
-const codeLines = (value?: string) => value?.split('\n').map((line) => line.trim()).filter(Boolean);
+const codeLines = (value?: string) => value?.split('\n').filter((line) => line.trim());
 
 interface Loaded {
   type: 'geolocation' | 'proximity';
@@ -126,7 +127,8 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
   const cardForm = (
     name: string,
     card: CardFields,
-    onEdit: (patch: CardFields) => void
+    onEdit: (patch: CardFields) => void,
+    max = 1
   ) => (
     <div style={{ flexBasis: '100%', display: 'grid', gap: 6 }}>
       <CardBrandSelect label={`${name} card brand`} value={card.cardBrand ?? ''}
@@ -135,11 +137,13 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
         <>
           <input aria-label={`${name} prize title`} className="input" placeholder="Prize title"
             value={card.prizeTitle ?? ''} onChange={(e) => onEdit({ prizeTitle: e.target.value })} />
-          <textarea aria-label={`${name} new codes`} className="input" rows={2} autoComplete="off"
-            placeholder={card.codeCount
-              ? `${card.codeCount} code(s) saved. Type to replace, or leave blank to keep.`
-              : 'One code or https:// claim link per line'}
-            value={card.newCodes ?? ''} onChange={(e) => onEdit({ newCodes: e.target.value })} />
+          {!!card.codeCount && (
+            <span style={{ fontSize: 12 }}>
+              {card.codeCount} card(s) saved. Type to replace, or leave blank to keep.
+            </span>
+          )}
+          <CardCodeFields label={`${name} new codes`} name={name} max={max} value={card.newCodes ?? ''}
+            onChange={(newCodes) => onEdit({ newCodes })} />
         </>
       )}
     </div>
@@ -195,7 +199,8 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
               aria-label={`Remove pin ${i + 1}`} onClick={() => remove(i)}>
               Remove
             </button>
-            {pin.id && cards[pin.id] && cardForm(`Pin ${i + 1}`, cards[pin.id], (patch) => editCard(pin.id!, patch))}
+            {pin.id && cards[pin.id] && cardForm(`Pin ${i + 1}`, cards[pin.id], (patch) => editCard(pin.id!, patch),
+              loaded?.pins.find((p) => p.id === pin.id)?.maxCollections ?? 1000)}
           </li>
         ))}
         {grand && (

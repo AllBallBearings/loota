@@ -1,4 +1,4 @@
-import { lootLabel } from '../src/lib/cardBrands';
+import { cardPayload, lootLabel } from '../src/lib/cardBrands';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { randomUUID } from 'crypto';
 
@@ -482,4 +482,58 @@ test('loot labels name the card type and fall back to a generic card', () => {
   expect(lootLabel({ objectType: 'giftCard', cardBrand: 'lego' })).toBe('Lego Gift Card');
   expect(lootLabel({ objectType: 'giftCard', cardBrand: null })).toBe('Gift Card');
   expect(lootLabel({ objectType: 'coin' })).toBe('Gold Coin');
+});
+
+test('a typed card keeps its PIN/CVV and expiry', () => {
+  expect(cardPayload('4111 1111\t123\t08/29')).toEqual({ code: '4111 1111', pin: '123', notes: 'Expires 08/29' });
+  expect(cardPayload('https://example.com/claim')).toEqual({ claimUrl: 'https://example.com/claim' });
+});
+
+test('entering a card turns a For Fun hunt into a gift card hunt', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Proximity', exact: true }).click();
+  await page.getByRole('button', { name: 'Gift Card', exact: true }).click();
+  const radar = page.locator('.canvas__proximity-frame svg, .canvas__proximity-frame > *').first();
+  const box = (await radar.boundingBox())!;
+  await radar.click({ position: { x: box.width / 2, y: box.height / 2 - 30 } });
+
+  await page.getByRole('button', { name: /Prizes & Limits/ }).click();
+  await page.getByLabel('Pin 1 codes').fill('CARD-1');
+  await expect(page.locator('#prize-tier')).toHaveValue('HOST_SUPPLIED');
+  await expect(page.locator('#max-gift')).toHaveValue('1');
+  await page.getByLabel('Pin 1 PIN or CVV').fill('123');
+  await expect(page.getByLabel('Pin 1 codes')).toHaveValue('CARD-1');
+});
+
+test('a waiting hunt page centers on the player and offers My GPS', async ({ page, request, context }) => {
+  const h = await hunt(request, [{ lat: 40.1, lng: -74.1 }], { type: 'geolocation', manualStart: true });
+  await context.grantPermissions(['geolocation']);
+  await context.setGeolocation({ latitude: 35.672, longitude: -78.7518 });
+  // Just enough of Google Maps to record where the map is pointed.
+  await page.route(/maps\.googleapis\.com\/maps\/api\/js/, (route) =>
+    route.fulfill({
+      contentType: 'application/javascript',
+      body: `
+        class Shape { setMap() {} setPosition() {} setCenter() {} setRadius() {} addListener() {} set() {} get() {} }
+        window.google = { maps: {
+          Map: class {
+            constructor(_el, o) { window.__center = o.center; }
+            setCenter(c) { window.__center = c; }
+            panTo(c) { window.__center = c; }
+            setZoom() {} getZoom() { return 18; } setMapTypeId() {} setOptions() {} fitBounds() {} addListener() {}
+          },
+          Marker: Shape, Circle: Shape, InfoWindow: Shape,
+          LatLng: class {}, LatLngBounds: class { extend() {} }, Point: class {},
+          MapTypeId: {}, SymbolPath: {}, event: { trigger() {}, addListenerOnce() {} },
+        } };
+      `,
+    })
+  );
+  await page.goto(`/hunt/${h.id}`);
+  const center = () => page.evaluate(() => (window as unknown as { __center?: object }).__center);
+  await expect.poll(center).toEqual({ lat: 35.672, lng: -78.7518 });
+
+  await context.setGeolocation({ latitude: 35.68, longitude: -78.76 });
+  await page.getByTestId('hunt-my-gps-btn').click();
+  await expect.poll(center).toEqual({ lat: 35.68, lng: -78.76 });
 });

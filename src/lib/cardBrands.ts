@@ -24,3 +24,16 @@ export const lootLabel = (pin?: { objectType?: string; cardBrand?: string | null
   const brand = findCardBrand(pin.cardBrand);
   return brand ? `${brand.name} Gift Card` : 'Gift Card';
 };
+
+/**
+ * One gift card as typed by the host: "code or claim link <tab> PIN/CVV <tab> expiry".
+ * Only the first part is required.
+ */
+export const cardPayload = (line: string) => {
+  const [code = '', pin = '', expiry = ''] = line.split('\t').map((part) => part.trim());
+  return {
+    ...(/^https:\/\//i.test(code) ? { claimUrl: code } : { code }),
+    ...(pin && { pin }),
+    ...(expiry && { notes: `Expires ${expiry}` }),
+  };
+};

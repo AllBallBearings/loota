@@ -10,6 +10,7 @@ interface MapContainerProps {
   onPinHighlight?: (pinId: string | null) => void;
   focusOnMarkers?: boolean;
   mapRefExternal?: React.RefObject<MapComponentRef | null>;
+  onLocationError?: (message: string) => void;
 }
 
 const MapContainer: React.FC<MapContainerProps> = ({
@@ -17,6 +18,7 @@ const MapContainer: React.FC<MapContainerProps> = ({
   onPinHighlight,
   focusOnMarkers = true,
   mapRefExternal,
+  onLocationError,
 }) => {
   const internalMapRef = useRef<MapComponentRef>(null);
   const activeRef = mapRefExternal ?? internalMapRef;
@@ -71,6 +73,7 @@ const MapContainer: React.FC<MapContainerProps> = ({
         initialMarkers={mappedMarkers}
         focusOnMarkers={focusOnMarkers}
         onPinSelect={onPinHighlight}
+        onLocationError={onLocationError}
       />
       <LoadingOverlay
         isLoading={isInitialLoading}
