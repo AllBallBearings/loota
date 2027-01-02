@@ -1,4 +1,9 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+import { magneticDeclinationDeg } from '../src/lib/ar/magneticDeclination';
+
+/** Phone compasses report magnetic north, so the fake phones below have to as well. */
+const useMagneticCompass = (page: Page, lat: number, lng: number) =>
+  page.addInitScript((deg) => Object.assign(window, { __declinationDeg: deg }), magneticDeclinationDeg(lat, lng));
 
 // The how-to-play overlay has its own test; skip it here.
 test.beforeEach(async ({ page }) => {
@@ -516,6 +521,7 @@ test.describe('Loota Mobile Web AR', () => {
     });
     await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
+    await useMagneticCompass(page, baseLat, baseLng);
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
       if (route.request().method() === 'GET') {
@@ -635,6 +641,7 @@ test.describe('Loota Mobile Web AR', () => {
 
         // Controllable 6DoF camera state driven by the test
         const camPose = { x: 0, y: 1.6, z: 0, yawRad: 0 };
+        const shownPose = { x: 0, z: 0 };
 
         (window as unknown as Record<string, unknown>).__geoWalkDriver = {
           setCameraPose: (x: number, z: number, yawRad: number) => {
@@ -668,7 +675,7 @@ test.describe('Loota Mobile Web AR', () => {
               webkitCompassAccuracy?: number;
             };
             // Simulate upright phone near beta=90° facing headingDeg
-            ev.alpha = (360 - headingDeg + 360) % 360;
+            ev.alpha = (720 - headingDeg + (window as unknown as { __declinationDeg: number }).__declinationDeg) % 360;
             ev.beta = 90;
             ev.gamma = 0;
             ev.absolute = true;
@@ -792,7 +799,13 @@ test.describe('Loota Mobile Web AR', () => {
 
             const loop = () => {
               if (threeScene) {
-                threeScene.camera.position.set(camPose.x, camPose.y, camPose.z);
+                // Glide: a person cannot cover 3 m in one frame, and the app treats that as a tracking jump
+                const shown = shownPose;
+                const gap = Math.hypot(camPose.x - shown.x, camPose.z - shown.z);
+                const k = gap > 0.45 ? 0.45 / gap : 1;
+                shown.x += (camPose.x - shown.x) * k;
+                shown.z += (camPose.z - shown.z) * k;
+                threeScene.camera.position.set(shown.x, camPose.y, shown.z);
                 // Three.js +Y yaw is CCW; clockwise heading yawRad maps to rotation.y = -yawRad
                 threeScene.camera.rotation.set(0, -camPose.yawRad, 0);
                 threeScene.camera.updateMatrixWorld(true);
@@ -1742,6 +1755,7 @@ test.describe('Loota Mobile Web AR', () => {
     });
     await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
+    await useMagneticCompass(page, baseLat, baseLng);
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
       if (route.request().method() === 'GET') {
@@ -1874,7 +1888,7 @@ test.describe('Loota Mobile Web AR', () => {
               absolute: boolean;
             };
             // W3C alpha = 90° -> 360 - 90 = 270° (West)
-            ev.alpha = 90;
+            ev.alpha = 90 + (window as unknown as { __declinationDeg: number }).__declinationDeg;
             ev.beta = 85;
             ev.gamma = 0;
             ev.absolute = true;
@@ -2097,6 +2111,7 @@ test.describe('Loota Mobile Web AR', () => {
     });
     await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
+    await useMagneticCompass(page, baseLat, baseLng);
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
       if (route.request().method() === 'GET') {
@@ -2214,6 +2229,7 @@ test.describe('Loota Mobile Web AR', () => {
         };
 
         let camY = 10.0; // Start on a hilltop at Y = 10.0m
+        let shownY = camY;
         let camYawRad = 0; // 0 = facing True North (-Z)
         let threeScene: {
           scene: { children: SceneNode[] };
@@ -2240,7 +2256,7 @@ test.describe('Loota Mobile Web AR', () => {
               gamma: number;
               absolute: boolean;
             };
-            ev.alpha = 0;
+            ev.alpha = (360 + (window as unknown as { __declinationDeg: number }).__declinationDeg) % 360;
             ev.beta = 88;
             ev.gamma = 0;
             ev.absolute = true;
@@ -2395,7 +2411,9 @@ test.describe('Loota Mobile Web AR', () => {
             modules.forEach((m) => m.onAttach?.({ GLctx: fakeGl }));
             const loop = () => {
               if (threeScene) {
-                threeScene.camera.position.set(0, camY, 0);
+                // Walk downhill rather than dropping 25 ft in one frame
+                shownY += Math.max(-0.4, Math.min(0.4, camY - shownY));
+                threeScene.camera.position.set(0, shownY, 0);
                 threeScene.camera.rotation.set(0, camYawRad, 0);
                 threeScene.camera.updateMatrixWorld(true);
               }
@@ -2571,6 +2589,7 @@ test.describe('Loota Mobile Web AR', () => {
     });
     await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
+    await useMagneticCompass(page, baseLat, baseLng);
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
       if (route.request().method() === 'GET') {
@@ -2677,7 +2696,7 @@ test.describe('Loota Mobile Web AR', () => {
               gamma: number;
               absolute: boolean;
             };
-            ev.alpha = 0;
+            ev.alpha = (360 + (window as unknown as { __declinationDeg: number }).__declinationDeg) % 360;
             ev.beta = 88;
             ev.gamma = 0;
             ev.absolute = true;
@@ -2934,6 +2953,7 @@ test.describe('Loota Mobile Web AR', () => {
     });
     await context.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
     const page = await context.newPage();
+    await useMagneticCompass(page, baseLat, baseLng);
 
     await page.route(/\/api\/users(\/|\?|$)/, async (route) => {
       if (route.request().method() === 'GET') {

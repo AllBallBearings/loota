@@ -677,7 +677,8 @@ export function createLootEntityBundle(
   });
   const groundShadow = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 0.85), shadowMat);
   groundShadow.rotation.x = -Math.PI / 2;
-  groundShadow.position.y = -1.1;
+  // Loot hovers just under phone height, so the ground is about this far below it.
+  groundShadow.position.y = -1.32;
   root.add(groundShadow);
 
   // Focus halo ring (Trailhead Blaze Orange / Gold ring)

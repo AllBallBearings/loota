@@ -3,6 +3,7 @@ import { Vector3 } from "three";
 import { coveredVideoFov } from "../src/lib/ar/providers/sensorFusionProvider";
 import { GeoAnchorEngine } from "../src/lib/ar/geoAnchorEngine";
 import { offsetGpsByEastNorthMeters } from "../src/lib/ar/geoMath";
+import { magneticDeclinationDeg } from "../src/lib/ar/magneticDeclination";
 
 const origin = { lat: 35, lng: -78 };
 const fix = (east: number, north: number, timestamp: number) => ({
@@ -168,13 +169,16 @@ test("gyro mode waits for usable GPS and separates compass samples from camera r
     };
     send("deviceorientation", relative);
     send("deviceorientationabsolute", absolute);
-  }, { relative, absolute });
+  }, { relative, absolute: absolute + magneticDeclinationDeg(40, -100) });
   await turn(200, 0);
   const north = page.locator('[data-pin-id="lab-geo-1"]');
   await expect(page.getByTestId("ar-summon-button")).toBeVisible();
   await expect.poll(async () => Number(await north.getAttribute("cx"))).toBeCloseTo(50, 1);
   await sendFix(6, -101);
+  // GPS accuracy lives in the menu once there is a fix
+  await page.getByTestId("ar-menu-btn").click();
   await expect(page.getByText(/GPS ±3m/)).toBeVisible();
+  await page.getByTestId("ar-menu-btn").click();
   await turn(110, 270);
   await expect.poll(async () => Number(await north.getAttribute("cx"))).toBeLessThan(47);
   await expect(page.getByTestId("ar-summon-button")).toBeHidden();

@@ -35,6 +35,17 @@ function deviceOrientationToQuaternion(
   return out;
 }
 
+/** Attitude of the rear camera in the gyro's frame, allowing for how the screen is turned. */
+export function readDeviceAttitude(sensorHub: SensorHub, out: THREE.Quaternion): THREE.Quaternion | null {
+  const orient = sensorHub.getLatestOrientation();
+  if (!orient) return null;
+  const screenAngle =
+    typeof window.screen?.orientation?.angle === 'number'
+      ? window.screen.orientation.angle
+      : Number(window.orientation) || 0;
+  return deviceOrientationToQuaternion(orient.alpha, orient.beta, orient.gamma, screenAngle, out);
+}
+
 // Browser video provides dimensions but no calibrated lens intrinsics.
 // Keep the estimated long-axis FOV constant as object-fit: cover crops the feed.
 export function coveredVideoFov(width: number, height: number, videoWidth: number, videoHeight: number): number {
@@ -238,20 +249,7 @@ export class SensorFusionProvider implements ARTrackingProvider {
         this.lastVideoAdvanceMs = now;
       }
 
-      const orient = this.sensorHub.getLatestOrientation();
-      if (orient) {
-        const screenAngle =
-          typeof window.screen?.orientation?.angle === 'number'
-            ? window.screen.orientation.angle
-            : Number(window.orientation) || 0;
-        deviceOrientationToQuaternion(
-          orient.alpha,
-          orient.beta,
-          orient.gamma,
-          screenAngle,
-          rawQuat
-        );
-
+      if (readDeviceAttitude(this.sensorHub, rawQuat)) {
         if (!this.hasQuatInit) {
           this.smoothedQuat.copy(rawQuat);
           this.hasQuatInit = true;

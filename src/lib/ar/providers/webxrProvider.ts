@@ -103,9 +103,11 @@ export class WebXRProvider implements ARTrackingProvider {
       this.lastTimeMs = now;
       const space = renderer.xr.getReferenceSpace();
       const pose = space && frame?.getViewerPose(space);
-      if (!pose || pose.emulatedPosition) {
+      if (!pose) {
         callbacks.onStatusChange?.('limited', 'Move slowly to restore tracking.');
       } else {
+        // A briefly emulated position still has a correct view direction, and ARCore
+        // returns to the same world afterwards, so loot can stay up.
         callbacks.onStatusChange?.('tracking', 'Native WebXR 6DoF active');
         // Three normally updates the projection inside render, after hit testing.
         renderer.xr.updateCamera(camera);

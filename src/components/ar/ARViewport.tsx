@@ -11,6 +11,7 @@ import type { HuntData } from '@/types/hunt';
 import { AR_GAMEPLAY_CONFIG, type CoinStyle } from '@/lib/ar/experienceConfig';
 import { RadarTracker } from '@/lib/ar/radar';
 import { GeoAnchorEngine } from '@/lib/ar/geoAnchorEngine';
+import { PoseStabilizer } from '@/lib/ar/poseStabilizer';
 import {
   createDebugHorizonRing,
   createLootEntityBundle,
@@ -21,7 +22,7 @@ import {
 import { formatDistanceFeet, shortestAngleDeltaRad, degreesToRadians, radiansToDegrees } from '@/lib/ar/geoMath';
 import { SensorHub } from '@/lib/ar/sensorHub';
 import { EighthWallProvider } from '@/lib/ar/providers/eighthWallProvider';
-import { SensorFusionProvider } from '@/lib/ar/providers/sensorFusionProvider';
+import { SensorFusionProvider, readDeviceAttitude } from '@/lib/ar/providers/sensorFusionProvider';
 import { SimulatorProvider } from '@/lib/ar/providers/simulatorProvider';
 import { WebXRProvider } from '@/lib/ar/providers/webxrProvider';
 import type {
@@ -55,14 +56,27 @@ export interface ARViewportProps {
   onCameraFrozenChange?: (frozen: boolean, reason?: string) => void;
 }
 
-/** How long loot stays on screen after camera tracking drops. */
+/** How long loot stays on screen after camera tracking drops and no gyro can take over. */
 const TRACKING_GRACE_SEC = 1;
+/** Tracking blips shorter than this are not worth telling the player about. */
+const QUIET_LOSS_SEC = 0.6;
+/** After this long without the camera, steps and GPS are allowed to move the map again. */
+const LONG_LOSS_SEC = 6;
+/** Loot is drawn at least this wide for its distance, which is life size from about 7 m in. */
+const MIN_APPARENT_SIZE = 0.07;
+const LOOT_SPAN_METERS = 0.48;
+const PLACEMENT_MAX_AGE_MS = 120_000;
 
 interface ActiveEntityRecord {
   pinId: string;
   bundle: LootEntityBundle;
   basePos: THREE.Vector3;
   restingYaw: number;
+  turning: boolean;
+  /** Shown as a horizon sparkle rather than a model. */
+  far: boolean;
+  /** 0 = sparkle, 1 = model, in between while one fades into the other. */
+  nearBlend: number;
   summonStartPos: THREE.Vector3 | null;
   summonInitialDist: number;
   summonProgress: number;
@@ -237,6 +251,20 @@ export const ARViewport: React.FC<ARViewportProps> = ({
     let stableSeconds = 0;
     let lostSec = 0;
     const lastTrackedPos = new THREE.Vector3();
+    const stabilizer = new PoseStabilizer();
+    const attitude = new THREE.Quaternion();
+    const rawPos = new THREE.Vector3();
+    const rawQuat = new THREE.Quaternion();
+    let poseWritten = false;
+    let pendingStepMeters = 0;
+    let bridging = false;
+    let longLoss = false;
+    let lastHandoffSec = 0;
+    let slowSec = 0;
+    let autoDpr = 1.5;
+    const unsubSteps = sensorHub.onStep((meters) => {
+      pendingStepMeters += meters;
+    });
     const radar = new RadarTracker();
     let gpsWarmupElapsedSec = 0;
     let lowLightLimitedSec = 0;
@@ -343,8 +371,77 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       isSummoningRef.current = false;
     };
 
+    /** Replaces the tracker's camera pose with one that never jumps or freezes. */
+    const stabiliseCamera = (dt: number, camera: THREE.PerspectiveCamera) => {
+      // The tracker leaves the camera alone on frames without a result, and then
+      // what is there is our own output, not a new measurement.
+      const untouched =
+        poseWritten &&
+        camera.position.equals(stabilizer.position) &&
+        camera.quaternion.equals(stabilizer.quaternion);
+      if (!untouched) {
+        rawPos.copy(camera.position);
+        rawQuat.copy(camera.quaternion);
+      }
+      const orientation = sensorHub.getLatestOrientation();
+      const gyro =
+        orientation && !orientation.absolute && Date.now() - orientation.timestamp < 250
+          ? readDeviceAttitude(sensorHub, attitude)
+          : null;
+      const pose = stabilizer.update({
+        position: rawPos,
+        quaternion: rawQuat,
+        tracked: status === 'tracking',
+        gyro,
+        dtSec: dt,
+        stepMeters: pendingStepMeters,
+      });
+      pendingStepMeters = 0;
+      camera.position.copy(stabilizer.position);
+      camera.quaternion.copy(stabilizer.quaternion);
+      poseWritten = true;
+      bridging =
+        pose.bridging &&
+        aligned &&
+        status === 'limited' &&
+        (gyro !== null || stabilizer.getLostSec() < TRACKING_GRACE_SEC);
+      const nowLong = pose.bridging && stabilizer.getLostSec() > LONG_LOSS_SEC;
+      if (pose.rebased || (nowLong && !longLoss)) engine.noteTrackingSlip();
+      longLoss = nowLong;
+    };
+
+    /** A reloaded camera puts loot back where it was instead of starting over. */
+    const restorePlacement = (camera: THREE.PerspectiveCamera): boolean => {
+      const saved = sensorHub.placementHandoff;
+      if (!saved || saved.huntId !== hunt.id) return false;
+      const age = Date.now() - saved.at;
+      const gyroDeg = sensorHub.getGyroAzimuthDeg();
+      if (age > PLACEMENT_MAX_AGE_MS || saved.gyroToNorthDeg === null || gyroDeg === null) return false;
+      const headingRad = degreesToRadians(gyroDeg + saved.gyroToNorthDeg);
+      const compass = sensorHub.getLatestHeading();
+      if (
+        !saved.snapshot.manual &&
+        compass &&
+        Math.abs(shortestAngleDeltaRad(headingRad, degreesToRadians(compass.headingDeg))) > Math.PI / 3
+      ) {
+        return false;
+      }
+      // Without GPS there is nothing better than the last position. With it, trust the
+      // last position only while the player cannot have walked far.
+      if (hunt.type === 'proximity' || age < 20_000) {
+        engine.restorePlacement(saved.snapshot, headingRad, camera.position, camForward);
+      } else if (!saved.snapshot.manual && saved.snapshot.headingSigmaRad < degreesToRadians(12)) {
+        engine.seedHeading(headingRad, saved.snapshot.headingSigmaRad, camForward);
+        return false;
+      }
+      return engine.isPlaced();
+    };
+
     recenterRef.current = () => {
       resetFocus();
+      sensorHub.placementHandoff = null;
+      stabilizer.reset();
+      poseWritten = bridging = longLoss = false;
       providerRef.current?.recenter();
       engine.recenter();
       radar.reset();
@@ -391,6 +488,9 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       postStartReady = true;
 
       const simulated = activeMode === 'simulator';
+      // Every rendered frame needs the corrected pose, including ones skipped below.
+      if (activeMode === '8thwall') stabiliseCamera(rawDt, camera);
+      else pendingStepMeters = 0;
       const farMinDistForPower = AR_GAMEPLAY_CONFIG.tracking.farBeaconMinDistanceMeters;
       const shouldThrottle30Fps =
         !simulated &&
@@ -437,6 +537,13 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       if (fpsAccum >= 0.5) {
         currentFps = Math.round(frameCount / fpsAccum);
         frameCount = 0;
+        // A phone that cannot keep up gets fewer pixels; smooth beats sharp in AR.
+        slowSec = desiredFps === 60 && currentFps < 26 ? slowSec + fpsAccum : 0;
+        if (slowSec >= 3 && autoDpr > 0.9 && !powerSaverRef.current && !simulated) {
+          slowSec = 0;
+          autoDpr = autoDpr > 1.2 ? 1.15 : 0.9;
+          providerRef.current?.setMaxDpr?.(autoDpr);
+        }
         fpsAccum = 0;
       }
 
@@ -484,20 +591,25 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         gpsWarmupElapsedSec += dt;
       }
 
+      // While the gyro carries the view, loot stays up and the hunt goes on.
+      const usable = status === 'tracking' || bridging;
       let waiting = cameraFrozen
         ? 'Camera paused.'
         : pocketSleeping
           ? 'Pocket Saver active · Raise phone to resume AR'
-          : status !== 'tracking'
+          : !usable
             ? statusDetail
             : '';
-      if (cameraFrozen || pocketSleeping || status !== 'tracking' || (!aligned && horizontal < 0.25)) {
+      if (cameraFrozen || pocketSleeping || !usable || (!aligned && horizontal < 0.25)) {
         stableSeconds = 0;
         if (!aligned) headingSin = headingCos = lastHeadingTime = 0;
         waiting ||= 'Hold your phone upright to align.';
       } else if (!simulated) {
         stableSeconds += dt;
         if (aligned && stableSeconds < 0.25) waiting = 'Restoring tracking…';
+      }
+      if (!waiting && !aligned && !simulated && stableSeconds >= 0.3 && restorePlacement(camera)) {
+        aligned = true;
       }
       if (!waiting && !aligned && !simulated) {
         // Average paired offsets, not raw compass headings. Turning the phone
@@ -535,7 +647,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         }
         lostSec += dt;
       } else {
-        if (aligned && lostSec > 0) {
+        if (aligned && lostSec > 0 && activeMode !== '8thwall') {
           engine.resumeTracking(lastTrackedPos, camera.position, lostSec);
         }
         lostSec = 0;
@@ -551,9 +663,11 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         cameraPosition: camera.position,
         cameraForward: camForward,
         gpsFix,
-        // Without an absolute compass, Align treats the current view as north.
         rawGpsFix: sensors.getLatestRawGpsFix(),
-        headingAccuracyDeg: heading?.accuracyDeg,
+        // Without an absolute compass, the current view stands in for north until
+        // walking shows where north is.
+        headingAccuracyDeg: aligned || lastHeadingTime ? heading?.accuracyDeg : 90,
+        learn: !bridging || longLoss,
         headingTimestamp: heading?.timestamp,
         headingDeg: aligned || simulated ? headingDeg : lastHeadingTime
           ? radiansToDegrees(Math.atan2(headingSin, headingCos) + cameraYawRad)
@@ -563,6 +677,20 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       if (!waiting) {
         aligned = true;
         if (heading) lastHeadingTime = heading.timestamp;
+        if (!simulated && status === 'tracking' && elapsedSec - lastHandoffSec > 1) {
+          lastHandoffSec = elapsedSec;
+          const snapshot = engine.snapshot(camera.position, camForward);
+          const gyroDeg = sensorHub.getGyroAzimuthDeg();
+          if (snapshot) {
+            sensorHub.placementHandoff = {
+              huntId: hunt.id,
+              snapshot,
+              gyroToNorthDeg:
+                gyroDeg === null ? null : radiansToDegrees(snapshot.headingRad) - gyroDeg,
+              at: Date.now(),
+            };
+          }
+        }
       }
 
       // Sync meshes with anchor states — render ALL uncollected objects in the hunt
@@ -594,6 +722,10 @@ export const ARViewport: React.FC<ARViewportProps> = ({
             bundle,
             basePos: new THREE.Vector3(anchor.worldPos.x, anchor.worldPos.y, anchor.worldPos.z),
             restingYaw: Math.atan2(camera.position.x - anchor.worldPos.x, camera.position.z - anchor.worldPos.z),
+            turning: false,
+            far: anchor.realDistanceMeters > AR_GAMEPLAY_CONFIG.tracking.farBeaconMinDistanceMeters,
+            nearBlend:
+              anchor.realDistanceMeters > AR_GAMEPLAY_CONFIG.tracking.farBeaconMinDistanceMeters ? 0 : 1,
             summonStartPos: null,
             summonInitialDist: 0,
             summonProgress: 0,
@@ -728,14 +860,17 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         rec.projAzimuth = horizDist > 1e-4 ? Math.atan2(dx, -dz) : 0;
 
         // 1) Close-range Summon Focus hotspot evaluation
-        if (inFront && forwardDot > 0.15 && realDist <= effectiveFocusRange) {
+        // Loot that already has focus keeps it through a shaky hand.
+        const held = focusedPinId === anchor.pinId;
+        const slack = held ? 0.1 : 0;
+        if (inFront && forwardDot > 0.15 && realDist <= effectiveFocusRange * (held ? 1.15 : 1)) {
           if (
-            sx >= focusHotspot.xMin &&
-            sx <= focusHotspot.xMax &&
-            sy >= focusHotspot.yMin &&
-            sy <= focusHotspot.yMax
+            sx >= focusHotspot.xMin - slack &&
+            sx <= focusHotspot.xMax + slack &&
+            sy >= focusHotspot.yMin - slack &&
+            sy <= focusHotspot.yMax + slack
           ) {
-            const centerOffset = Math.hypot(sx - 0.5, sy - 0.35);
+            const centerOffset = Math.hypot(sx - 0.5, sy - 0.35) - slack;
             if (
               centerOffset < bestFocusCenterOffset - 0.03 ||
               (Math.abs(centerOffset - bestFocusCenterOffset) <= 0.03 && realDist < bestFocusDist)
@@ -812,7 +947,13 @@ export const ARViewport: React.FC<ARViewportProps> = ({
         const beaconMat = rec.bundle.farBeacon.material as THREE.MeshBasicMaterial;
         const labelMat = rec.bundle.farDistanceSprite.material as THREE.SpriteMaterial;
 
-        if (realDist > farMinDist && !isBeingSummoned) {
+        // Separate in and out distances, so loot near the limit does not flicker.
+        rec.far = realDist > farMinDist * (rec.far ? 0.92 : 1.1);
+        const blendStep = dt * 3;
+        rec.nearBlend += Math.max(-blendStep, Math.min(blendStep, (rec.far ? 0 : 1) - rec.nearBlend));
+        const modelScale = Math.max(1, (realDist * MIN_APPARENT_SIZE) / LOOT_SPAN_METERS);
+
+        if (rec.far && !isBeingSummoned) {
           rec.bundle.groundShadow.visible = false;
 
           let targetCenterScan = 0;
@@ -872,12 +1013,15 @@ export const ARViewport: React.FC<ARViewportProps> = ({
             const easedReveal = reveal * reveal * (3 - 2 * reveal);
             const baseSpan = anchor.objectType === 'giftCard' ? 0.44 : 0.48;
             const miniWorldSpan = visibleWidth * (0.035 + 0.085 * easedReveal);
-            rec.bundle.visual.scale.setScalar(Math.max(1, miniWorldSpan / baseSpan));
+            rec.bundle.visual.scale.setScalar(
+              Math.max(1, THREE.MathUtils.lerp(miniWorldSpan / baseSpan, modelScale, rec.nearBlend))
+            );
             rec.bundle.visual.rotation.set(
               0.14,
               yawToCam + Math.sin(elapsedSec * 1.5 + rec.sparklePhase) * 0.38,
               0
             );
+            rec.restingYaw = yawToCam;
           } else {
             rec.bundle.visual.scale.setScalar(1);
           }
@@ -914,19 +1058,30 @@ export const ARViewport: React.FC<ARViewportProps> = ({
             labelMat.opacity = 0;
           }
         } else {
-          // Approaching / close-range (< 100 ft): full 1:1 physical AR model right at phone elevation
+          // Approaching (< 100 ft): the model itself, life size by the time it can be summoned
           rec.centerScanFactor = 0;
           rec.farBeaconOpacity = 0;
-          rec.bundle.horizonSparkle.visible = false;
+          const fading = rec.nearBlend < 1 && rec.projInFront && !isBeingSummoned;
+          rec.bundle.horizonSparkle.visible = fading;
           rec.bundle.farBeacon.visible = false;
           rec.bundle.farDistanceSprite.visible = false;
-          sparkleMat.opacity = 0;
+          sparkleMat.opacity = fading ? 1 - rec.nearBlend : 0;
           beaconMat.opacity = 0;
           labelMat.opacity = 0;
           rec.bundle.visual.visible = true;
           rec.bundle.groundShadow.visible = anchor.phase === 'locked' && !isBeingSummoned;
           if (!isBeingSummoned) {
-            rec.bundle.visual.scale.setScalar(1);
+            rec.bundle.visual.scale.setScalar(modelScale * Math.max(0.15, rec.nearBlend));
+            rec.bundle.groundShadow.scale.setScalar(modelScale);
+            // A coin seen edge-on disappears. It stays put until the player has walked
+            // well round it, then turns to face them without hurry.
+            const turn = shortestAngleDeltaRad(
+              rec.restingYaw,
+              Math.atan2(camera.position.x - rec.basePos.x, camera.position.z - rec.basePos.z)
+            );
+            if (Math.abs(turn) > 0.6) rec.turning = true;
+            else if (Math.abs(turn) < 0.05) rec.turning = false;
+            if (rec.turning) rec.restingYaw += turn * (1 - Math.exp(-dt * 1.5));
             rec.bundle.visual.rotation.set(0, rec.restingYaw, 0);
           }
         }
@@ -1031,7 +1186,11 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       // Push throttled telemetry (~4.5 Hz normal, ~2.8 Hz in Battery Saver) to reduce React/SVG churn,
       // while pushing IMMEDIATELY on state transitions (focus lock, summon, tracking/GPS status, low-light, pocket sleep).
       const effectiveStatus: ARTrackingStatus =
-        waiting && status === 'tracking' ? 'initializing' : status;
+        waiting && status === 'tracking'
+          ? 'initializing'
+          : bridging && stabilizer.getLostSec() < QUIET_LOSS_SEC
+            ? 'tracking'
+            : status;
       const effectiveGpsStatus = sensors.getGpsStatus();
       const coarseAcc = sensors.getCoarseGpsAccuracy();
       const lowLightSuggested = lowLightLimitedSec >= 4.0;
@@ -1236,6 +1395,9 @@ export const ARViewport: React.FC<ARViewportProps> = ({
 
       const attemptStart = async (mode: ARTrackingMode): Promise<boolean> => {
         const provider = createProvider(mode);
+        engine.setPositionSource(mode === 'sensor-fusion' ? 'steps' : 'camera');
+        stabilizer.reset();
+        poseWritten = bridging = longLoss = false;
         providerRef.current = provider;
         activeMode = mode;
         activeModeRef.current = mode;
@@ -1280,7 +1442,15 @@ export const ARViewport: React.FC<ARViewportProps> = ({
       }
 
       // Automatic graceful degradation chain:
-      // 8thwall / webxr -> sensor-fusion -> simulator
+      // webxr -> 8thwall -> sensor-fusion -> simulator
+      if (preferredMode === 'webxr') {
+        const slamStarted = await attemptStart('8thwall');
+        if (disposed) return;
+        if (slamStarted) {
+          onProviderResolvedRef.current?.('8thwall', 'Switched to browser camera tracking');
+          return;
+        }
+      }
       if (preferredMode === '8thwall' || preferredMode === 'webxr') {
         const sfStarted = await attemptStart('sensor-fusion');
         if (disposed) return;
@@ -1308,6 +1478,7 @@ export const ARViewport: React.FC<ARViewportProps> = ({
 
     return () => {
       disposed = true;
+      unsubSteps();
       recenterRef.current = null;
       window.removeEventListener('pointerdown', wakeFromPocketSleep);
       for (const id of entities.keys()) removeEntity(id);

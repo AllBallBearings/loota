@@ -3,7 +3,8 @@
  * Handles:
  *  - iOS Safari explicit gesture permission prompts (DeviceOrientation / DeviceMotion)
  *  - High-accuracy GPS watch with inverse-variance weighted smoothing & outlier rejection
- *  - True-North compass extraction (webkitCompassHeading on iOS, deviceorientationabsolute on Android)
+ *  - True-North compass extraction (webkitCompassHeading on iOS, deviceorientationabsolute on Android,
+ *    both corrected for the angle between magnetic and true north)
  *  - Gyroscope & accelerometer stream + lightweight step detection for PDR fallback
  *  - Restricted in-app browser detection (Instagram, Facebook, TikTok, etc.)
  */
@@ -16,6 +17,8 @@ import {
   normalizeCompassDeg,
   radiansToDegrees,
 } from './geoMath';
+import type { PlacementSnapshot } from './geoAnchorEngine';
+import { magneticDeclinationDeg } from './magneticDeclination';
 import type { GpsFix, GpsStatus, HeadingSample } from './types';
 
 export interface EnvironmentCapabilities {
@@ -28,6 +31,15 @@ export interface EnvironmentCapabilities {
   requiresOrientationPermission: boolean;
   hasWebXRAR: boolean;
   hasCameraAPI: boolean;
+}
+
+/** Where the loot was, kept so a reloaded camera can put it back. */
+export interface PlacementHandoff {
+  huntId: string;
+  snapshot: PlacementSnapshot;
+  /** True heading minus gyro azimuth. The gyro keeps running while the camera restarts. */
+  gyroToNorthDeg: number | null;
+  at: number;
 }
 
 export function isIOSChromeBrowser(): boolean {
@@ -139,7 +151,12 @@ export class SensorHub {
     beta: number;
     gamma: number;
     absolute: boolean;
+    timestamp: number;
   } | null = null;
+  private declination: { lat: number; lng: number; deg: number } | null = null;
+  /** iOS: how far alpha is turned from the compass, learned while the phone is not near vertical. */
+  private iosAlphaOffsetDeg: number | null = null;
+  public placementHandoff: PlacementHandoff | null = null;
   private latestMotion: MotionSample | null = null;
 
   private orientationListener: ((e: Event) => void) | null = null;
@@ -338,7 +355,7 @@ export class SensorHub {
       },
       {
         enableHighAccuracy: true,
-        maximumAge: 5000,
+        maximumAge: 1000,
         timeout: 10000,
       }
     );
@@ -493,7 +510,13 @@ export class SensorHub {
         // Android can deliver both frames in alternation. Prefer relative
         // rotation for the gyro pose while still using absolute samples for north.
         if (!isAbsoluteEvent || !this.latestOrientation || this.latestOrientation.absolute) {
-          this.latestOrientation = { alpha: e.alpha, beta: e.beta, gamma: e.gamma, absolute: isAbsoluteEvent };
+          this.latestOrientation = {
+            alpha: e.alpha,
+            beta: e.beta,
+            gamma: e.gamma,
+            absolute: isAbsoluteEvent,
+            timestamp: Date.now(),
+          };
         }
 
         let headingDeg: number | null = null;
@@ -526,7 +549,10 @@ export class SensorHub {
               e.gamma
             );
             if (topEdgeBearingFromAlpha !== null) {
-              const alphaOffset = normalizeCompassDeg(rawWebkitHeading - topEdgeBearingFromAlpha);
+              const alphaOffset = this.resolveIosAlphaOffset(
+                normalizeCompassDeg(rawWebkitHeading - topEdgeBearingFromAlpha),
+                e.beta
+              );
               const calibratedAlpha = normalizeCompassDeg(e.alpha - alphaOffset);
               headingDeg = this.extract3DCompassHeadingDeg(calibratedAlpha, e.beta, e.gamma);
             } else {
@@ -552,7 +578,8 @@ export class SensorHub {
 
         if (headingDeg !== null && isTrueNorth) {
           const sample: HeadingSample = {
-            headingDeg,
+            // Phone compasses point at magnetic north; the map is drawn to true north.
+            headingDeg: normalizeCompassDeg(headingDeg + this.declinationDeg()),
             accuracyDeg,
             isTrueNorth,
             timestamp: Date.now(),
@@ -609,6 +636,33 @@ export class SensorHub {
       this.motionListener = motionHandler;
       window.addEventListener('devicemotion', motionHandler, true);
     }
+  }
+
+  private declinationDeg(): number {
+    const fix = this.latestGpsFix;
+    if (!fix) return this.declination?.deg ?? 0;
+    const known = this.declination;
+    if (!known || Math.abs(known.lat - fix.lat) > 0.5 || Math.abs(known.lng - fix.lng) > 0.5) {
+      this.declination = { lat: fix.lat, lng: fix.lng, deg: magneticDeclinationDeg(fix.lat, fix.lng) };
+    }
+    return this.declination!.deg;
+  }
+
+  /**
+   * As the phone tips past vertical its top edge points backwards, and iOS may or may
+   * not have flipped its compass by then. That leaves two answers half a turn apart;
+   * the offset learned at an unambiguous tilt says which one is right.
+   */
+  private resolveIosAlphaOffset(offsetDeg: number, betaDeg: number): number {
+    const gap = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
+    if (Math.abs(betaDeg) < 78) {
+      this.iosAlphaOffsetDeg = offsetDeg;
+      return offsetDeg;
+    }
+    const known = this.iosAlphaOffsetDeg;
+    if (known === null) return offsetDeg;
+    const opposite = normalizeCompassDeg(offsetDeg + 180);
+    return gap(opposite, known) < gap(offsetDeg, known) ? opposite : offsetDeg;
   }
 
   private extractTopEdgeHeadingFromEuler(
@@ -801,6 +855,16 @@ export class SensorHub {
     return this.latestOrientation;
   }
 
+  /**
+   * Direction the camera faces in the gyro's own frame, whose zero is arbitrary but
+   * fixed while the page is open. Null without a fresh relative reading.
+   */
+  public getGyroAzimuthDeg(): number | null {
+    const o = this.latestOrientation;
+    if (!o || o.absolute || Date.now() - o.timestamp > 500) return null;
+    return this.extract3DCompassHeadingDeg(o.alpha, o.beta, o.gamma);
+  }
+
   public getLatestMotion(): MotionSample | null {
     return this.latestMotion;
   }
@@ -846,6 +910,8 @@ export class SensorHub {
     this.gpsErrorMessage = null;
     this.lastCoarseGpsAccuracyMeters = null;
     this.latestOrientation = null;
+    this.iosAlphaOffsetDeg = null;
+    this.placementHandoff = null;
     this.latestHeading = null;
     this.latestMotion = null;
     this.lastStepTime = 0;

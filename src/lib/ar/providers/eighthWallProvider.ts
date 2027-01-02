@@ -110,6 +110,15 @@ function loadSelfHostedXR8(timeoutMs = 12000): Promise<XR8Global> {
   return scriptLoadPromise;
 }
 
+/** Fetches the 6.5 MB tracking engine early, e.g. while the player reads the join screen. */
+export function preloadXR8(): void {
+  loadSelfHostedXR8(60000)
+    .then((xr8) => xr8.loadChunk?.('slam'))
+    .catch(() => {
+      // The player retries, and falls back, when AR actually starts.
+    });
+}
+
 export class EighthWallProvider implements ARTrackingProvider {
   public readonly mode = '8thwall' as const;
   private xr8: XR8Global | null = null;
