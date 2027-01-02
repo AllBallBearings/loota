@@ -71,9 +71,9 @@ export const UniversalLinkGenerator: React.FC<UniversalLinkGeneratorProps> = ({
             <QRCodeSvg value={universalLink} size={154} />
           </div>
           <div>
-            <p className="qr-pass__caption">Scan on iPhone to Play in AR</p>
+            <p className="qr-pass__caption">Scan to play in AR</p>
             <p className="qr-pass__sub">
-              Opens straight in the Loota app when installed, or in Safari as a live web hunt.
+              Point any phone camera here. It opens in the browser, or in the Loota app if it is installed.
             </p>
           </div>
         </div>
@@ -107,7 +107,7 @@ export const UniversalLinkGenerator: React.FC<UniversalLinkGeneratorProps> = ({
         </button>
         <button type="button" className="btn btn--primary btn--sm" onClick={shareLink}>
           <Icons.Share size={15} />
-          Share drop
+          Share hunt
         </button>
       </div>
     </div>

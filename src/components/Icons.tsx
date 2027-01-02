@@ -51,6 +51,9 @@ import {
   List,
   SpeakerHigh,
   SpeakerSlash,
+  Sun,
+  Moon,
+  ArrowCounterClockwise,
 } from 'phosphor-react';
 
 type IconComponent = React.FC<IconProps>;
@@ -120,6 +123,9 @@ export const Icons = {
   Menu: withDefaults(List),
   VolumeOn: withDefaults(SpeakerHigh),
   VolumeOff: withDefaults(SpeakerSlash),
+  Undo: withDefaults(ArrowCounterClockwise),
+  Sun: withDefaults(Sun),
+  Moon: withDefaults(Moon),
 };
 
 export type { IconProps } from 'phosphor-react';

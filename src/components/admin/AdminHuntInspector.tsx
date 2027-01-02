@@ -7,13 +7,24 @@ import { QRCodeSvg } from '@/components/QRCodeSvg';
 import type { AdminHuntSummary } from '@/app/api/admin/overview/route';
 import { formatRelativeTime } from './AdminActivityFeed';
 
+export type AdminAction = 'startHunt' | 'endHunt' | 'resetLoot' | 'clearLooters' | 'deleteHunt';
+
 interface AdminHuntInspectorProps {
   hunt: AdminHuntSummary | null;
   origin: string;
   onCopyUrl: (url: string) => void;
-  onAction: (action: 'resetLoot' | 'clearLooters' | 'deleteHunt', hunt: AdminHuntSummary) => void;
+  onAction: (action: AdminAction, hunt: AdminHuntSummary) => void;
   busy: boolean;
 }
+
+const ContactLink = ({ kind, value }: { kind: 'tel' | 'mailto'; value?: string | null }) =>
+  value ? (
+    <a className="inspector-kv__v inspector-kv__link" href={`${kind}:${value}`}>
+      {value}
+    </a>
+  ) : (
+    <span className="inspector-kv__v">None given</span>
+  );
 
 export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
   hunt,
@@ -30,7 +41,7 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
         </span>
         <span className="empty__title">Select a hunt to inspect</span>
         <span className="empty__text">
-          Click any hunt row on the left to view host contact info, pin statuses, crew roster, or take admin actions.
+          Pick a hunt from the list to see its host, loot and players, or to start, end or reset it.
         </span>
       </div>
     );
@@ -60,7 +71,7 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
               </span>
             )}
             {hunt.status === 'waiting' && (
-              <span className="badge badge--gold">Open / Waiting</span>
+              <span className="badge badge--gold">{hunt.awaitingStart ? 'Not started' : 'No players yet'}</span>
             )}
             {hunt.status === 'completed' && (
               <span className="badge badge--sky">
@@ -72,12 +83,18 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
               {isProximity ? <Icons.Proximity size={12} /> : <Icons.Map size={12} />}
               {isProximity ? `Proximity ${hunt.proximityRadiusFt ?? 100}ft` : 'GPS Map'}
             </span>
+            {hunt.prizeCount > 0 && (
+              <span className={`badge ${hunt.prizeTier === 'VERIFIED' ? 'badge--meadow' : 'badge--epic'}`}>
+                <Icons.Gift size={12} weight="fill" />
+                {hunt.prizeTier === 'VERIFIED' ? 'Verified' : 'Host'} prizes: {hunt.prizesClaimed}/{hunt.prizeCount} won
+              </span>
+            )}
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '0.45rem' }}>
             <Link href={`/hunt/${hunt.id}`} className="btn btn--primary btn--sm">
               <Icons.Eye size={15} weight="fill" />
-              Open Live Hunt Page
+              Open hunt page
             </Link>
             <a
               href={`/hunt/${hunt.id}`}
@@ -90,6 +107,27 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
               <Icons.External size={15} />
             </a>
           </div>
+
+          {hunt.awaitingStart && (
+            <>
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-2)' }}>
+                {hunt.startsAt
+                  ? `Starts ${new Date(hunt.startsAt).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.`
+                  : 'Waiting for the host to press Commence Looting.'}{' '}
+                {hunt.participantCount} {hunt.participantCount === 1 ? 'player' : 'players'} in the lobby.
+              </p>
+              <button type="button" className="btn btn--ok" disabled={busy} onClick={() => onAction('startHunt', hunt)}>
+                <Icons.Lightning size={16} weight="fill" />
+                Start now
+              </button>
+            </>
+          )}
+          {!hunt.awaitingStart && hunt.status !== 'completed' && (
+            <button type="button" className="btn btn--subtle" disabled={busy} onClick={() => onAction('endHunt', hunt)}>
+              <Icons.Flag size={16} weight="fill" />
+              End hunt{hunt.prizeCount > 0 ? ' and release prizes' : ''}
+            </button>
+          )}
 
           {/* Progress bar */}
           <div>
@@ -104,7 +142,7 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
               }}
             >
               <span>
-                {hunt.collectedPins}/{hunt.totalPins} stashes claimed
+                {hunt.collectedPins}/{hunt.totalPins} loot collected
               </span>
               <span>{hunt.completionPct}%</span>
             </div>
@@ -122,17 +160,13 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
               <span className="inspector-kv__k">Created</span>
               <span className="inspector-kv__v">{formatRelativeTime(hunt.createdAt)}</span>
             </div>
-            <div className="inspector-kv__box">
+            <div className="inspector-kv__box" style={{ gridColumn: '1 / -1' }}>
               <span className="inspector-kv__k">Host Phone</span>
-              <span className="inspector-kv__v" style={{ fontFamily: 'var(--font-data)', fontSize: '0.73rem' }}>
-                {hunt.creatorPhone || hunt.creator?.phone || '—'}
-              </span>
+              <ContactLink kind="tel" value={hunt.creatorPhone || hunt.creator?.phone} />
             </div>
             <div className="inspector-kv__box" style={{ gridColumn: '1 / -1' }}>
               <span className="inspector-kv__k">Host Email</span>
-              <span className="inspector-kv__v" style={{ fontFamily: 'var(--font-data)', fontSize: '0.73rem' }}>
-                {hunt.creatorEmail || hunt.creator?.email || '—'}
-              </span>
+              <ContactLink kind="mailto" value={hunt.creatorEmail || hunt.creator?.email} />
             </div>
           </div>
 
@@ -152,9 +186,9 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
       <div className="panel">
         <div className="panel__head">
           <Icons.Treasure size={15} weight="fill" style={{ color: 'var(--gold-dark)' }} />
-          <span className="panel__title">Stashes ({hunt.totalPins})</span>
+          <span className="panel__title">Loot ({hunt.totalPins})</span>
           <span className="panel__meta">
-            {hunt.coinPins}C · {hunt.giftCardPins}G
+            {hunt.coinPins} coins · {hunt.giftCardPins} cards
           </span>
         </div>
         <div
@@ -208,11 +242,11 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
         </div>
       </div>
 
-      {/* Crew Roster */}
+      {/* Players */}
       <div className="panel">
         <div className="panel__head">
           <Icons.Users size={15} weight="fill" style={{ color: 'var(--sky)' }} />
-          <span className="panel__title">Crew Roster</span>
+          <span className="panel__title">Players</span>
           <span className="panel__meta">{hunt.participantCount}</span>
         </div>
         <div
@@ -265,10 +299,10 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
           </div>
           <div style={{ minWidth: 0, flex: 1 }}>
             <p style={{ margin: '0 0 0.25rem', fontSize: '0.8rem', fontWeight: 800, color: 'var(--ink)' }}>
-              Test on iPhone
+              Open on a phone
             </p>
             <p style={{ margin: 0, fontSize: '0.72rem', color: 'var(--ink-3)', lineHeight: 1.4 }}>
-              Scan to launch this exact hunt directly in the Loota iOS app or Safari AR player.
+              Point a phone camera at the code to play this hunt in AR.
             </p>
           </div>
         </div>
@@ -278,7 +312,7 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
       <div className="panel">
         <div className="panel__head">
           <Icons.Shield size={15} weight="fill" style={{ color: 'var(--danger)' }} />
-          <span className="panel__title">Platform Oversight Actions</span>
+          <span className="panel__title">Reset or delete</span>
         </div>
         <div className="panel__body" style={{ display: 'grid', gap: '0.45rem' }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem' }}>
@@ -289,7 +323,7 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
               onClick={() => onAction('resetLoot', hunt)}
             >
               <Icons.Refresh size={13} />
-              Reset Loot
+              Put loot back
             </button>
             <button
               type="button"
@@ -298,7 +332,7 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
               onClick={() => onAction('clearLooters', hunt)}
             >
               <Icons.Users size={13} />
-              Clear Crew
+              Remove players
             </button>
           </div>
           <button
@@ -308,7 +342,7 @@ export const AdminHuntInspector: React.FC<AdminHuntInspectorProps> = ({
             onClick={() => onAction('deleteHunt', hunt)}
           >
             <Icons.Trash size={13} />
-            Delete Hunt Permanently
+            Delete hunt permanently
           </button>
         </div>
       </div>

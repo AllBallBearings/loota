@@ -21,6 +21,8 @@ export async function GET(
     const response = await fetch(baseUrl.toString(), {
       headers: {
         'X-API-Key': process.env.API_KEY_SECRET || '',
+        'X-Admin-Key': request.headers.get('X-Admin-Key') ?? '',
+        'X-Host-Token': request.headers.get('X-Host-Token') ?? '',
       },
     });
 

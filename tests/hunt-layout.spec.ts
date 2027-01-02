@@ -1,109 +1,64 @@
-import { test, expect } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-test.describe('Hunt View Layout', () => {
-  test('should display map and loot list side-by-side on desktop', async ({ page }) => {
-    // Navigate to a hunt page - using the ID from the server logs
-    await page.goto('/hunt/4d5ca707-6b50-4103-88e5-409686d4185d');
-    
-    // Wait for the page to load
-    await page.waitForSelector('.card', { timeout: 10000 });
-    
-    // Set desktop viewport
-    await page.setViewportSize({ width: 1200, height: 800 });
-    
-    // Wait for elements to be visible
-    await page.waitForSelector('.hidden.lg\\:flex', { timeout: 5000 });
-    
-    // Check that the desktop layout container is visible and has flex display
-    const desktopContainer = page.locator('.hidden.lg\\:flex');
-    await expect(desktopContainer).toBeVisible();
-    
-    // Check that the map container has the correct width class (2/3)
-    const mapContainer = desktopContainer.locator('.w-2\\/3');
-    await expect(mapContainer).toBeVisible();
-    
-    // Check that the loot list container has the correct width class (1/3)
-    const lootContainer = desktopContainer.locator('.w-1\\/3');
-    await expect(lootContainer).toBeVisible();
-    
-    // Verify they are positioned side by side by checking their bounding boxes
-    const mapBox = await mapContainer.boundingBox();
-    const lootBox = await lootContainer.boundingBox();
-    
-    expect(mapBox).not.toBeNull();
-    expect(lootBox).not.toBeNull();
-    
-    if (mapBox && lootBox) {
-      // Map should be on the left, loot list on the right
-      expect(mapBox.x).toBeLessThan(lootBox.x);
-      
-      // They should be at roughly the same vertical position (side by side)
-      expect(Math.abs(mapBox.y - lootBox.y)).toBeLessThan(50);
-      
-      // Map should be wider than loot list (2/3 vs 1/3)
-      expect(mapBox.width).toBeGreaterThan(lootBox.width);
-    }
+const HUNT_ID = '4d5ca707-6b50-4103-88e5-409686d4185d';
+
+async function openHunt(page: Page, size: { width: number; height: number }) {
+  await page.route(new RegExp(`/api/client/hunts/${HUNT_ID}(\\?|$)`), (route) =>
+    route.fulfill({
+      json: {
+        id: HUNT_ID,
+        name: 'Layout Hunt',
+        type: 'proximity',
+        proximityRadiusFt: 50,
+        isCompleted: false,
+        winnerId: null,
+        creator: { id: 'host', name: 'Dana' },
+        participants: [],
+        pins: [{ id: 'pin-1', order: 0, distanceFt: 18, directionStr: 'N', objectType: 'coin', collectedByUserId: null }],
+      },
+    })
+  );
+  await page.setViewportSize(size);
+  await page.goto(`/hunt/${HUNT_ID}`);
+  await expect(page.getByRole('heading', { name: 'Layout Hunt' })).toBeVisible();
+}
+
+const boxes = async (page: Page) => ({
+  stage: (await page.locator('.command-stage').boundingBox())!,
+  rail: (await page.locator('.command-rail').boundingBox())!,
+});
+
+test.describe('Hunt page layout', () => {
+  test('the map and the loot list sit side by side on a laptop', async ({ page }) => {
+    await openHunt(page, { width: 1280, height: 800 });
+    const { stage, rail } = await boxes(page);
+    expect(stage.x).toBeLessThan(rail.x);
+    expect(Math.abs(stage.y - rail.y)).toBeLessThan(50);
+    expect(stage.width).toBeGreaterThan(rail.width);
   });
-  
-  test('should display map and loot list stacked on mobile', async ({ page }) => {
-    // Navigate to a hunt page
-    await page.goto('/hunt/4d5ca707-6b50-4103-88e5-409686d4185d');
-    
-    // Set mobile viewport
-    await page.setViewportSize({ width: 375, height: 667 });
-    
-    // Wait for the page to load
-    await page.waitForSelector('.card', { timeout: 10000 });
-    
-    // Check that the mobile layout container is visible
-    const mobileContainer = page.locator('.block.lg\\:hidden');
-    await expect(mobileContainer).toBeVisible();
-    
-    // Check that the desktop layout container is hidden
-    const desktopContainer = page.locator('.hidden.lg\\:flex');
-    await expect(desktopContainer).not.toBeVisible();
-    
-    // On mobile, elements should be stacked vertically
-    const lootList = mobileContainer.locator('.card').first();
-    const mapCard = mobileContainer.locator('.card').last();
-    
-    const lootBox = await lootList.boundingBox();
-    const mapBox = await mapCard.boundingBox();
-    
-    expect(lootBox).not.toBeNull();
-    expect(mapBox).not.toBeNull();
-    
-    if (lootBox && mapBox) {
-      // Loot list should be above the map (smaller y coordinate)
-      expect(lootBox.y).toBeLessThan(mapBox.y);
-    }
+
+  test('on a phone they stack, nothing scrolls sideways and Play is on the first screen', async ({ page }) => {
+    await openHunt(page, { width: 375, height: 667 });
+    const { stage, rail } = await boxes(page);
+    expect(rail.y).toBeGreaterThanOrEqual(stage.y + stage.height - 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    const play = (await page.getByTestId('play-in-ar-link').boundingBox())!;
+    expect(play.height).toBeGreaterThanOrEqual(44);
+    expect(play.y + play.height).toBeLessThanOrEqual(667);
   });
-  
-  test('should maintain layout when switching between desktop and mobile', async ({ page }) => {
-    // Navigate to a hunt page
-    await page.goto('/hunt/4d5ca707-6b50-4103-88e5-409686d4185d');
-    
-    // Start with desktop viewport
-    await page.setViewportSize({ width: 1200, height: 800 });
-    await page.waitForSelector('.hidden.lg\\:flex', { timeout: 5000 });
-    
-    // Verify desktop layout is active
-    const desktopContainer = page.locator('.hidden.lg\\:flex');
-    await expect(desktopContainer).toBeVisible();
-    
-    // Switch to mobile viewport
+
+  test('the layout follows the window when it is resized', async ({ page }) => {
+    await openHunt(page, { width: 1280, height: 800 });
     await page.setViewportSize({ width: 375, height: 667 });
-    
-    // Verify mobile layout is now active
-    const mobileContainer = page.locator('.block.lg\\:hidden');
-    await expect(mobileContainer).toBeVisible();
-    await expect(desktopContainer).not.toBeVisible();
-    
-    // Switch back to desktop
-    await page.setViewportSize({ width: 1200, height: 800 });
-    
-    // Verify desktop layout is active again
-    await expect(desktopContainer).toBeVisible();
-    await expect(mobileContainer).not.toBeVisible();
+    await expect.poll(async () => { const b = await boxes(page); return b.rail.y > b.stage.y; }).toBe(true);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect.poll(async () => { const b = await boxes(page); return b.rail.x > b.stage.x; }).toBe(true);
+  });
+
+  test('visitors get no host controls or owner links', async ({ page }) => {
+    await openHunt(page, { width: 1280, height: 800 });
+    await expect(page.getByTestId('host-start-panel')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /End Hunt/ })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Admin' })).toHaveCount(0);
   });
 });

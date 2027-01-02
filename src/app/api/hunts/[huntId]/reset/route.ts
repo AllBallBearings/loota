@@ -1,6 +1,6 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { isAdminRequest } from '@/lib/adminAuth';
+import { canManageHunt } from '@/lib/adminAuth';
 import { resetHuntProgress } from '@/lib/prizes/reset';
 import { HttpError } from '@/lib/prizes/rules';
 
@@ -93,14 +93,10 @@ export async function POST(
 ) {
   try {
     const { huntId } = await params;
-    const { resetPins, clearParticipants, userId } = await request.json();
+    const { resetPins, clearParticipants } = await request.json();
 
     if (!huntId) {
       return NextResponse.json({ message: 'Hunt ID is required' }, { status: 400 });
-    }
-
-    if (!userId) {
-      return NextResponse.json({ message: 'User ID is required' }, { status: 400 });
     }
 
     if (typeof resetPins !== 'boolean' || typeof clearParticipants !== 'boolean') {
@@ -116,14 +112,8 @@ export async function POST(
       return NextResponse.json({ message: 'Hunt not found' }, { status: 404 });
     }
 
-    // Only allow the hunt creator to reset the hunt
-    if (existingHunt.creatorId !== userId) {
-      return NextResponse.json({ message: 'Only the hunt creator can reset this hunt' }, { status: 403 });
-    }
-
-    // Every web visitor shares the creator ID, so prize hunts also need the admin key.
-    if (!isAdminRequest(request) && (await prisma.prize.count({ where: { huntId } }))) {
-      return NextResponse.json({ message: 'Admin key required to reset a prize hunt' }, { status: 403 });
+    if (!canManageHunt(request, existingHunt)) {
+      return NextResponse.json({ message: 'Only the host can reset this hunt' }, { status: 403 });
     }
 
     await prisma.$transaction(async (tx) => {

@@ -73,7 +73,8 @@ export class WebXRProvider implements ARTrackingProvider {
       optionalFeatures: ['dom-overlay'],
     };
 
-    const overlayRoot = document.getElementById('loota-ar-hud-overlay') ?? container;
+    // Toasts and won prizes sit beside the HUD, so the whole stage has to be the overlay.
+    const overlayRoot = container.closest('.ar-stage') ?? container;
     (sessionInit as XRSessionInit & { domOverlay?: { root: Element } }).domOverlay = {
       root: overlayRoot,
     };

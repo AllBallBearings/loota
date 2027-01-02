@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import MapComponent, { MapComponentRef, MapMarker } from './MapComponent';
 import { CardCodeFields } from './CardCodeFields';
 import { CardBrandSelect } from './CardBrandSelect';
+import { hostHeaders } from '@/lib/hostIdentity';
 import ProximityComponent, { ProximityComponentRef, ProximityMarkerData } from './ProximityComponent';
 
 interface CardFields {
@@ -35,7 +36,7 @@ interface Loaded {
 }
 
 /** Host-only, before the hunt starts: move, add or remove pins. */
-export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; adminKey: string; onClose: (saved: boolean) => void }) {
+export function PinEditor({ huntId, onClose }: { huntId: string; onClose: (saved: boolean) => void }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [pins, setPins] = useState<EditorPin[]>([]);
   // Keyed by pin id: the map and radar rebuild pin objects and would drop these.
@@ -50,7 +51,7 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
 
   useEffect(() => {
     void (async () => {
-      const res = await fetch(`/api/hunts/${huntId}/pins`, { headers: { 'X-Admin-Key': adminKey } });
+      const res = await fetch(`/api/hunts/${huntId}/pins`, { headers: hostHeaders(huntId) });
       const data = await res.json();
       if (!res.ok) return setError(data.error || 'Could not load pins');
       setLoaded(data);
@@ -65,7 +66,7 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
         )
       );
     })();
-  }, [huntId, adminKey]);
+  }, [huntId]);
 
   const onRadarChange = useCallback(
     (next: ProximityMarkerData[]) => {
@@ -94,7 +95,7 @@ export function PinEditor({ huntId, adminKey, onClose }: { huntId: string; admin
     setError(null);
     const res = await fetch(`/api/hunts/${huntId}/pins`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey },
+      headers: { 'Content-Type': 'application/json', ...hostHeaders(huntId) },
       body: JSON.stringify({
         pins: pins.map((pin) => {
           const card = pin.id ? cards[pin.id] : undefined;

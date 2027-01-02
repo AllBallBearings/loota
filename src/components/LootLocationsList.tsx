@@ -4,6 +4,7 @@ import React from 'react';
 import { Icons } from '@/components/Icons';
 import { PinData } from '../types/hunt';
 import { remainingLabel } from '@/lib/loot';
+import { lootLabel } from '@/lib/cardBrands';
 
 interface LootLocationsListProps {
   pins: PinData[];
@@ -37,8 +38,8 @@ const LootLocationsList: React.FC<LootLocationsListProps> = ({
         <span className="empty__icon">
           <Icons.Treasure size={20} weight="fill" />
         </span>
-        <span className="empty__title">No loot stashed yet</span>
-        <span className="empty__text">This hunt doesn&apos;t have any active loot drops.</span>
+        <span className="empty__title">No loot here yet</span>
+        <span className="empty__text">The host hasn&apos;t hidden any loot.</span>
       </div>
     ) : (
       <div style={{ display: 'grid', gap: '0.45rem' }}>
@@ -73,9 +74,7 @@ const LootLocationsList: React.FC<LootLocationsListProps> = ({
                     ) : (
                       <Icons.Coin size={14} weight="fill" style={{ color: 'var(--gold-dark)', flexShrink: 0 }} />
                     )}
-                    <span className="loot-row__coord">
-                      {proximity ?? `${formatCoordinate(pin.lat)}, ${formatCoordinate(pin.lng)}`}
-                    </span>
+                    <span className="loot-row__coord">{lootLabel(pin)}</span>
                   </span>
                   <span className="loot-row__status">{collected ? 'Claimed' : 'Open'}</span>
                 </span>
@@ -89,7 +88,9 @@ const LootLocationsList: React.FC<LootLocationsListProps> = ({
                             })}`
                           : ''
                       }`
-                    : `${isGift ? 'Rare Gift Card' : 'Gold Coin'} · ${remainingLabel(pin) ?? 'Tap to locate'}`}
+                    : [proximity ?? `${formatCoordinate(pin.lat)}, ${formatCoordinate(pin.lng)}`, remainingLabel(pin)]
+                        .filter(Boolean)
+                        .join(' · ')}
                 </span>
               </span>
             </button>
@@ -106,7 +107,7 @@ const LootLocationsList: React.FC<LootLocationsListProps> = ({
     <div className="panel">
       <div className="panel__head">
         <Icons.Treasure size={16} weight="fill" style={{ color: 'var(--gold-dark)' }} />
-        <span className="panel__title">Loot Stashes</span>
+        <span className="panel__title">Loot</span>
         <span className="panel__meta">
           {collectedCount}/{pins.length}
         </span>

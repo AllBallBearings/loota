@@ -262,7 +262,7 @@ export default function ARLabPage() {
               <div>
                 <div
                   style={{
-                    fontFamily: 'var(--font-jetbrains-mono, monospace)',
+                    fontFamily: 'var(--font-mono, monospace)',
                     fontSize: 10.5,
                     fontWeight: 800,
                     textTransform: 'uppercase',

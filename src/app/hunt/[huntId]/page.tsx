@@ -9,13 +9,14 @@ import { MapComponentRef } from '@/components/MapComponent';
 import { ProximityContainer } from '@/components/ProximityContainer';
 import { LootLocationsList } from '@/components/LootLocationsList';
 import { UniversalLinkGenerator } from '@/components/UniversalLinkGenerator';
-import { JoinHuntButton } from '@/components/JoinHuntButton';
 import { StartCountdown } from '@/components/StartCountdown';
 import { PinEditor } from '@/components/PinEditor';
 import { Icons } from '@/components/Icons';
 import { TopBar } from '@/components/AppShell';
 import { LootToken3D } from '@/components/LootToken3D';
 import { ToastStack, ToastItem, ConfirmModal } from '@/components/ToastStack';
+import { getSavedAdminKey, hostHeaders, saveAdminKey } from '@/lib/hostIdentity';
+import { getOrCreateWebPlayer } from '@/lib/webIdentity';
 import { PinData, HuntData } from '@/types/hunt';
 
 // Re-export PinData for backward compatibility
@@ -37,12 +38,14 @@ export default function HuntViewerPage() {
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [idCopied, setIdCopied] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'resetLoot' | 'clearLooters' | 'endHunt' | null>(null);
-  const [adminKey, setAdminKey] = useState('');
+  const [adminKeyInput, setAdminKeyInput] = useState('');
+  const [playerId, setPlayerId] = useState<string | null>(null);
   const [editingPins, setEditingPins] = useState(false);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
   const mapRef = useRef<MapComponentRef | null>(null);
+  const railRef = useRef<HTMLElement | null>(null);
 
   const pushToast = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = ++toastIdRef.current;
@@ -56,13 +59,14 @@ export default function HuntViewerPage() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Placeholder user ID (matches existing backend convention until full auth is added)
-  const currentUserId = 'a1b2c3d4-e5f6-7890-1234-000000000001';
-
   const fetchHunt = useCallback(async () => {
     if (!huntId) return;
     try {
-      const response = await fetch(`/api/client/hunts/${huntId}?userId=${currentUserId}`);
+      const userId = getOrCreateWebPlayer().userId;
+      setPlayerId(userId);
+      const response = await fetch(`/api/client/hunts/${huntId}${userId ? `?userId=${userId}` : ''}`, {
+        headers: hostHeaders(huntId),
+      });
       if (!response.ok) {
         const errorData = await response.json();
         throw new Error(errorData.message || 'Failed to fetch hunt');
@@ -87,8 +91,15 @@ export default function HuntViewerPage() {
     }
 
     fetchHunt();
-    const pollInterval = setInterval(fetchHunt, 5000);
-    return () => clearInterval(pollInterval);
+    const refresh = () => {
+      if (!document.hidden) void fetchHunt();
+    };
+    const pollInterval = setInterval(refresh, 5000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [huntId, fetchHunt]);
 
   const handlePinClick = useCallback((pinId: string) => {
@@ -103,7 +114,7 @@ export default function HuntViewerPage() {
   const commenceLooting = async () => {
     const response = await fetch(`/api/hunts/${huntId}/start`, {
       method: 'POST',
-      headers: { 'X-Admin-Key': adminKey },
+      headers: hostHeaders(huntId),
     });
     if (!response.ok) {
       const errorData = await response.json();
@@ -123,9 +134,8 @@ export default function HuntViewerPage() {
     try {
       const response = await fetch(isEnd ? `/api/hunts/${huntId}/end` : `/api/client/hunts/${huntId}/reset`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey },
+        headers: { 'Content-Type': 'application/json', ...hostHeaders(huntId) },
         body: JSON.stringify({
-          userId: currentUserId,
           resetPins: isResetLoot,
           clearParticipants: !isResetLoot,
         }),
@@ -140,10 +150,10 @@ export default function HuntViewerPage() {
       setConfirmAction(null);
       pushToast(
         isEnd
-          ? 'Hunt ended. Winners can now see their codes.'
+          ? 'Hunt ended. Winners can see their results now.'
           : isResetLoot
-          ? 'All loot stashes have been reset to uncollected!'
-          : 'All participants have been cleared from this hunt.',
+          ? 'All loot is back in play!'
+          : 'All players were removed.',
         'ok'
       );
     } catch (err) {
@@ -152,6 +162,24 @@ export default function HuntViewerPage() {
     } finally {
       setResetting(false);
     }
+  };
+
+  const unlockHostControls = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const key = adminKeyInput.trim();
+    if (!key) return;
+    const previous = getSavedAdminKey();
+    saveAdminKey(key);
+    const response = await fetch(`/api/client/hunts/${huntId}`, { headers: hostHeaders(huntId) });
+    const data: HuntData | null = response.ok ? await response.json() : null;
+    if (!data?.canManage) {
+      saveAdminKey(previous);
+      pushToast('That key does not unlock this hunt.', 'danger');
+      return;
+    }
+    setAdminKeyInput('');
+    await fetchHunt();
+    setActiveTab('host');
   };
 
   const copyHuntId = async () => {
@@ -171,8 +199,7 @@ export default function HuntViewerPage() {
       <div className="fullstate">
         <div className="fullstate__inner">
           <LootToken3D type="coin" size="md" />
-          <h2 style={{ fontSize: '1.2rem' }}>Tuning into hunt…</h2>
-          <p style={{ margin: 0, fontSize: '0.84rem' }}>Loading live map pins and crew telemetry.</p>
+          <h2 style={{ fontSize: '1.2rem' }}>Loading hunt…</h2>
         </div>
       </div>
     );
@@ -192,7 +219,7 @@ export default function HuntViewerPage() {
               Try again
             </button>
             <Link href="/" className="btn btn--subtle">
-              Drop Studio
+              Host a hunt
             </Link>
           </div>
         </div>
@@ -212,16 +239,18 @@ export default function HuntViewerPage() {
             This treasure hunt doesn&apos;t exist or has been removed.
           </p>
           <Link href="/" className="btn btn--primary">
-            Create a New Drop
+            Host a new hunt
           </Link>
         </div>
       </div>
     );
   }
 
-  const isHuntCreator = hunt.creator?.id === currentUserId;
-  const hasUserJoined = hunt.participants.some((p) => p.user.id === currentUserId);
+  const isHuntCreator = Boolean(hunt.canManage);
+  const hasUserJoined = hunt.participants.some((p) => p.user.id === playerId);
   const allLootCollected = hunt.pins.length > 0 && hunt.pins.every((pin) => pin.collectedByUserId);
+  // A host can end a hunt with loot still hidden.
+  const isOver = allLootCollected || Boolean(hunt.isCompleted);
 
   const collectors = hunt.pins.reduce((acc, pin) => {
     for (const c of pinCollectors(pin)) {
@@ -273,8 +302,6 @@ export default function HuntViewerPage() {
   const collectedCount = hunt.pins.filter((p) => p.collectedByUserId).length;
   const completionPct =
     totalPinsPlaced > 0 ? Math.round((collectedCount / totalPinsPlaced) * 100) : 0;
-  const completionTimestamp = allLootCollected ? getLatestCollectionTime(hunt.pins) : null;
-  const completionDate = completionTimestamp ? new Date(completionTimestamp) : null;
   const isProximity = hunt.type === 'proximity';
   const hasGiftCards = hunt.pins.some((p) => p.objectType === 'giftCard');
 
@@ -282,7 +309,7 @@ export default function HuntViewerPage() {
     <div className="app app--locked">
       <TopBar
         centerSlot={
-          allLootCollected ? (
+          isOver ? (
             <span className="badge badge--gold">
               <Icons.Trophy size={13} weight="fill" />
               Hunt Complete
@@ -290,15 +317,9 @@ export default function HuntViewerPage() {
           ) : (
             <span className="badge badge--meadow">
               <span className="live-dot" />
-              {hunt.awaitingStart ? 'Not started' : 'Live'} · Auto-syncs 5s
+              {hunt.awaitingStart ? 'Not started yet' : 'Live now'}
             </span>
           )
-        }
-        actions={
-          <Link href="/" className="btn btn--gold btn--xs">
-            <Icons.Sparkle size={13} weight="fill" />
-            New Drop
-          </Link>
         }
       />
 
@@ -312,7 +333,7 @@ export default function HuntViewerPage() {
                 {isProximity ? <Icons.Proximity size={12} /> : <Icons.Map size={12} />}
                 {isProximity ? `Proximity ${hunt.proximityRadiusFt ?? 100}ft` : 'GPS Map'}
               </span>
-              <span className={`badge ${hunt.prizeTier === 'VERIFIED' ? 'badge--meadow' : 'badge--gold'}`} data-testid="hunt-prize-tier">
+              <span className={`badge ${hunt.prizeTier === 'VERIFIED' ? 'badge--meadow' : hunt.prizeTier === 'HOST_SUPPLIED' ? 'badge--gold' : 'badge--muted'}`} data-testid="hunt-prize-tier">
                 {PRIZE_TIER_LABELS[hunt.prizeTier ?? 'FOR_FUN']}
               </span>
             </div>
@@ -379,11 +400,9 @@ export default function HuntViewerPage() {
 
           <div className="stat-pill stat-pill--progress">
             <div className="stat-pill__prog-top">
-              <span className="stat-pill__label">{allLootCollected ? 'Finished' : 'Progress'}</span>
+              <span className="stat-pill__label">{isOver ? 'Finished' : 'Progress'}</span>
               <span className="stat-pill__val" style={{ fontSize: '0.78rem' }}>
-                {allLootCollected && completionDate
-                  ? completionDate.toLocaleDateString()
-                  : `${completionPct}%`}
+                {completionPct}%
               </span>
             </div>
             <div className="progress">
@@ -395,34 +414,30 @@ export default function HuntViewerPage() {
         {/* Action Buttons */}
         <div className="command-strip__actions">
 
-          {!hasUserJoined && !isHuntCreator && (
-            <JoinHuntButton
-              huntId={hunt.id}
-              currentUserId={currentUserId}
-              compact
-              onJoinSuccess={() => {
-                pushToast("You're in the hunt! Good luck!", 'ok');
-                fetchHunt();
-              }}
-              onJoinError={(err) => pushToast(`Failed to join: ${err}`, 'danger')}
-            />
+          {!isOver && (
+            <Link href={`/hunt/${hunt.id}/play`} className="btn btn--primary play-btn" data-testid="play-in-ar-link">
+              <Icons.Lightning size={20} weight="fill" />
+              {hasUserJoined ? 'Keep Playing' : 'Play in AR'}
+            </Link>
           )}
 
           <button
             type="button"
-            className={`btn btn--sm ${activeTab === 'share' && !railCollapsed ? 'btn--gold' : 'btn--subtle'}`}
+            className={`btn ${activeTab === 'share' && !railCollapsed ? 'btn--gold' : 'btn--subtle'}`}
             onClick={() => {
               setRailCollapsed(false);
               setActiveTab('share');
+              // On a phone the panel sits below the map.
+              setTimeout(() => railRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 0);
             }}
           >
-            <Icons.Qr size={15} />
-            Share &amp; QR
+            <Icons.Qr size={17} />
+            Invite
           </button>
 
           <button
             type="button"
-            className="btn btn--ghost btn--sm desktop-only"
+            className="btn btn--ghost desktop-only"
             onClick={() => setRailCollapsed((c) => !c)}
             title={railCollapsed ? 'Show command rail' : 'Expand full-screen stage'}
             aria-label={railCollapsed ? 'Expand side panel' : 'Collapse side panel'}
@@ -432,27 +447,24 @@ export default function HuntViewerPage() {
         </div>
       </section>
 
-      {!allLootCollected && !hunt.isCompleted && (
-        <div className="play-hero">
-          {hunt.hostNote && <p className="host-note" style={{ whiteSpace: 'pre-wrap' }}>{hunt.hostNote}</p>}
-          <Link href={`/hunt/${hunt.id}/play`} className="btn btn--primary play-hero__btn" data-testid="play-in-ar-link">
-            <Icons.Lightning size={28} weight="fill" />
-            Play in AR
-          </Link>
-        </div>
+      {!isOver && hunt.hostNote && (
+        <p className="host-note host-note--strip">
+          <strong>{hunt.creator?.name || 'Your host'} says:</strong> {hunt.hostNote}
+        </p>
       )}
 
       {hunt.awaitingStart && (
-        <section className="panel" aria-label="Hunt start" data-testid="host-start-panel" style={{ margin: '0 0 0.6rem' }}>
-          <div className="panel__body" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center' }}>
-            <span style={{ flex: 1, minWidth: 220 }}>
-              <StartCountdown startsAt={hunt.startsAt} startsInMs={hunt.startsInMs} />{' '}
+        <section className="start-panel" aria-label="Hunt start" data-testid="host-start-panel">
+            <span className="start-panel__text">
+              {isHuntCreator && !hunt.startsAt ? (
+                <strong>Press Commence Looting when everyone is ready.</strong>
+              ) : (
+                <StartCountdown startsAt={hunt.startsAt} startsInMs={hunt.startsInMs} />
+              )}{' '}
               Loot stays hidden until then ({hunt.pinCount} {hunt.pinCount === 1 ? 'drop' : 'drops'}).
             </span>
             {isHuntCreator && (
               <>
-                <input type="password" className="input" aria-label="Admin key to start" placeholder="Admin key"
-                  style={{ width: 170 }} value={adminKey} onChange={(e) => setAdminKey(e.target.value)} />
                 <button type="button" className="btn btn--subtle" onClick={() => setEditingPins(true)}>
                   Edit Pins
                 </button>
@@ -462,14 +474,12 @@ export default function HuntViewerPage() {
                 </button>
               </>
             )}
-          </div>
         </section>
       )}
 
       {editingPins && hunt.awaitingStart && (
         <PinEditor
           huntId={hunt.id}
-          adminKey={adminKey}
           onClose={(saved) => {
             setEditingPins(false);
             if (saved) {
@@ -491,7 +501,7 @@ export default function HuntViewerPage() {
               ) : (
                 <Icons.Map size={15} weight="fill" style={{ color: 'var(--blaze)' }} />
               )}
-              <span>{isProximity ? 'Live Sonar Radar' : 'Live Field Map'}</span>
+              <span>{isProximity ? 'Radar' : 'Map'}</span>
               <span className="hud__sep" />
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.73rem' }}>
                 <span className="legend-dot legend-dot--open" /> Coin
@@ -515,7 +525,7 @@ export default function HuntViewerPage() {
                   onClick={() => mapRef.current?.recenterToUser()}
                 >
                   <Icons.Locate size={14} weight="fill" />
-                  My GPS
+                  <span className="canvas__label">My GPS</span>
                 </button>
               )}
               {!isProximity && geolocationPins.length > 0 && (
@@ -525,7 +535,7 @@ export default function HuntViewerPage() {
                   onClick={() => mapRef.current?.fitAllPins()}
                 >
                   <Icons.Target size={14} />
-                  Fit all pins
+                  <span className="canvas__label">Fit all pins</span>
                 </button>
               )}
               {railCollapsed && (
@@ -535,7 +545,7 @@ export default function HuntViewerPage() {
                   onClick={() => setRailCollapsed(false)}
                 >
                   <Icons.Sidebar size={14} />
-                  Open Dock
+                  Show panel
                 </button>
               )}
             </div>
@@ -564,7 +574,7 @@ export default function HuntViewerPage() {
           </div>
 
           {/* Floating Collapsible Victory Podium when All Loot is Collected */}
-          {allLootCollected && (
+          {isOver && (
             <div className="victory-banner">
               <div className="victory-banner__head">
                 <div className="victory-banner__trophy">
@@ -579,12 +589,12 @@ export default function HuntViewerPage() {
                       fontWeight: 800,
                       letterSpacing: '0.12em',
                       textTransform: 'uppercase',
-                      color: '#7C5200',
+                      color: 'var(--gold-text)',
                     }}
                   >
                     Hunt Complete
                   </p>
-                  <h2 style={{ fontSize: '1.08rem' }}>Every Stash Claimed!</h2>
+                  <h2 style={{ fontSize: '1.08rem' }}>{allLootCollected ? 'All loot found!' : 'The host ended the hunt'}</h2>
                 </div>
                 <button
                   type="button"
@@ -634,7 +644,7 @@ export default function HuntViewerPage() {
                     })
                   ) : (
                     <div style={{ padding: '0.5rem', textAlign: 'center', fontSize: '0.8rem', color: 'var(--ink-3)' }}>
-                      No collectors recorded.
+                      Nobody collected any loot this time.
                     </div>
                   )}
                 </div>
@@ -645,7 +655,7 @@ export default function HuntViewerPage() {
 
         {/* Right Tabbed Command Dock (Internal Scroll, Zero Page Scroll) */}
         {!railCollapsed && (
-          <aside className="command-rail" aria-label="Hunt details and controls">
+          <aside ref={railRef} className="command-rail" aria-label="Hunt details and controls">
             <div className="rail-tabs" role="tablist" aria-label="Command dock tabs">
               <button
                 type="button"
@@ -702,20 +712,20 @@ export default function HuntViewerPage() {
               {/* TAB 1 — LOOT STASHES */}
               {activeTab === 'loot' && (
                 <>
-                  {!hasUserJoined && !isHuntCreator && (
-                    <div className="notice notice--sky">
+                  {!hasUserJoined && !isHuntCreator && !isOver && (
+                    <div className="notice notice--sky desktop-only">
                       <Icons.Lightbulb size={18} weight="fill" style={{ color: 'var(--sky-dark)', flexShrink: 0 }} />
                       <span>
-                        <strong>Join this hunt</strong> or scan the QR pass on iPhone to start collecting AR loot.
+                        <strong>Play on your phone.</strong> Open Invite and point your phone camera at the code.
                       </span>
                     </div>
                   )}
 
-                  {hasUserJoined && !isHuntCreator && (
+                  {hasUserJoined && !isHuntCreator && !isOver && (
                     <div className="notice notice--meadow">
                       <Icons.Check size={18} weight="fill" style={{ color: 'var(--meadow-dark)', flexShrink: 0 }} />
                       <span>
-                        <strong>You&apos;re in the hunt!</strong> Tap any stash below to highlight it on the field.
+                        <strong>You&apos;re in the hunt!</strong> Tap any loot below to find it on the map.
                       </span>
                     </div>
                   )}
@@ -787,7 +797,7 @@ export default function HuntViewerPage() {
                   <div className="panel">
                     <div className="panel__head">
                       <Icons.Users size={16} weight="fill" style={{ color: 'var(--sky)' }} />
-                      <span className="panel__title">Looters Roster</span>
+                      <span className="panel__title">Players</span>
                       <span className="panel__meta">{hunt.participants.length}</span>
                     </div>
                     <div className="panel__body panel__body--flush">
@@ -806,9 +816,9 @@ export default function HuntViewerPage() {
                           <span className="empty__icon">
                             <Icons.Users size={20} />
                           </span>
-                          <span className="empty__title">No looters yet</span>
+                          <span className="empty__title">No players yet</span>
                           <span className="empty__text">
-                            Show the Share &amp; QR pass so friends can jump in on iPhone.
+                            Share the link or QR code so friends can jump in.
                           </span>
                           <button
                             type="button"
@@ -816,7 +826,7 @@ export default function HuntViewerPage() {
                             onClick={() => setActiveTab('share')}
                           >
                             <Icons.Qr size={14} />
-                            Open QR Pass
+                            Show QR code
                           </button>
                         </div>
                       )}
@@ -839,19 +849,10 @@ export default function HuntViewerPage() {
                   </div>
                   <div className="panel__body" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
                     <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-2)' }}>
-                      Run another round with the same drop locations, or clear the roster for a brand new crew.
+                      Finish the hunt for everyone, or set it up for another round with the same loot.
                     </p>
 
-                    <input
-                      type="password"
-                      className="input"
-                      aria-label="Admin key"
-                      placeholder="Admin key (needed for prize hunts)"
-                      value={adminKey}
-                      onChange={(e) => setAdminKey(e.target.value)}
-                    />
-
-                    {!hunt.isCompleted && (
+                    {!isOver && !hunt.awaitingStart && (
                       <button
                         type="button"
                         className="btn btn--gold btn--block"
@@ -859,35 +860,56 @@ export default function HuntViewerPage() {
                         disabled={resetting}
                       >
                         <Icons.Trophy size={16} />
-                        End Hunt &amp; Release Prizes
+                        {hunt.prizes?.length ? 'End Hunt & Release Prizes' : 'End Hunt'}
                       </button>
                     )}
 
                     <button
                       type="button"
-                      className="btn btn--gold btn--block"
+                      className="btn btn--subtle btn--block"
                       onClick={() => setConfirmAction('resetLoot')}
-                      disabled={resetting}
+                      disabled={resetting || collectedCount === 0}
                     >
                       <Icons.Refresh size={16} />
-                      Reset All Loot Stashes
+                      Put All Loot Back
                     </button>
 
                     <button
                       type="button"
                       className="btn btn--danger btn--block"
                       onClick={() => setConfirmAction('clearLooters')}
-                      disabled={resetting}
+                      disabled={resetting || hunt.participants.length === 0}
                     >
                       <Icons.Users size={16} />
-                      Clear All Looters
+                      Remove All Players
                     </button>
 
-                    <p style={{ margin: '0.2rem 0 0', fontSize: '0.73rem', color: 'var(--ink-3)' }}>
-                      Both controls act independently so you can replay without kicking players out.
-                    </p>
                   </div>
                 </div>
+              )}
+
+              {!isHuntCreator && (
+                <details className="host-unlock">
+                  <summary>Run this hunt?</summary>
+                  <form onSubmit={unlockHostControls}>
+                    <p>
+                      Host controls appear on the device that published the hunt. On any other device, use the admin key.
+                    </p>
+                    <input
+                      type="password"
+                      className="input"
+                      aria-label="Admin key"
+                      placeholder="Admin key"
+                      autoComplete="off"
+                      value={adminKeyInput}
+                      onChange={(e) => setAdminKeyInput(e.target.value)}
+                    />
+                    <button type="submit" className="btn btn--subtle btn--block">
+                      <Icons.Lock size={15} />
+                      Unlock host controls
+                    </button>
+                  </form>
+                </details>
               )}
             </div>
           </aside>
@@ -898,32 +920,33 @@ export default function HuntViewerPage() {
       <ConfirmModal
         open={confirmAction !== null}
         title={
-          confirmAction === 'endHunt' ? 'End the hunt now?' : confirmAction === 'resetLoot' ? 'Reset all loot?' : 'Clear all looters?'
+          confirmAction === 'endHunt' ? 'End the hunt now?' : confirmAction === 'resetLoot' ? 'Put all loot back?' : 'Remove all players?'
         }
         description={
           confirmAction === 'endHunt'
-            ? 'Nobody can win more after this. Codes unlock for the winners.'
+            ? 'Nobody can collect more after this.'
             : confirmAction === 'resetLoot'
-            ? 'Every stash in this hunt will become claimable again.'
-            : 'All joined players will be removed from this hunt roster.'
+            ? 'Every loot drop can be collected again, and the scores go back to zero.'
+            : 'Everyone who joined will have to join again.'
         }
         bullets={
           confirmAction === 'endHunt'
-            ? ['Awards the grand prize to the top coin collector', 'Winners see their codes on their own phone']
+            ? hunt.prizes?.length
+              ? ['The grand prize goes to whoever has the most coins', 'Winners see their codes on their own phone']
+              : ['Whoever has the most coins wins']
             : confirmAction === 'resetLoot'
             ? [
-                'Resets all collected pins back to Open',
-                'Keeps all current participants in the hunt',
+                'Everyone who joined stays in the hunt',
+                'Unverified gift cards go back in the pool',
                 'Cannot be undone',
               ]
             : [
-                'Removes all participants from the hunt roster',
-                'Keeps collected pins in their current state',
+                'Loot that was collected stays collected',
                 'Players can rejoin anytime with the link or QR code',
               ]
         }
         confirmLabel={
-          confirmAction === 'endHunt' ? 'End Hunt' : confirmAction === 'resetLoot' ? 'Reset Loot' : 'Clear Looters'
+          confirmAction === 'endHunt' ? 'End Hunt' : confirmAction === 'resetLoot' ? 'Put Loot Back' : 'Remove Players'
         }
         danger={confirmAction === 'clearLooters'}
         busy={resetting}

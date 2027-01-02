@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { isAdminRequest } from '@/lib/adminAuth';
+import { canManageHunt } from '@/lib/adminAuth';
 import { isAwaitingStart } from '@/lib/huntStart';
 import { cardPayload, CARD_BRANDS, findCardBrand } from '@/lib/cardBrands';
 import { encryptPrizePayload, hasPrizeKey } from '@/lib/prize-crypto';
@@ -10,6 +10,13 @@ import type { Prisma } from '@prisma/client';
 
 type Context = { params: Promise<{ huntId: string }> };
 type PinInput = Record<string, unknown>;
+
+async function refuseNonHost(request: NextRequest, huntId: string) {
+  const hunt = await prisma.hunt.findUnique({ where: { id: huntId }, select: { id: true, creatorId: true } });
+  if (!hunt) return NextResponse.json({ error: 'Hunt not found' }, { status: 404 });
+  if (canManageHunt(request, hunt)) return null;
+  return NextResponse.json({ error: 'Only the host can edit these pins' }, { status: 403 });
+}
 
 const toNumber = (value: unknown) => (value === null || value === undefined ? undefined : Number(value));
 
@@ -87,11 +94,12 @@ async function savePrizes(
  *       200:
  *         description: Pins.
  *       403:
- *         description: Admin key required.
+ *         description: Host token or admin key required.
  */
 export async function GET(request: NextRequest, { params }: Context) {
-  if (!isAdminRequest(request)) return NextResponse.json({ error: 'Admin key required' }, { status: 403 });
   const { huntId } = await params;
+  const denied = await refuseNonHost(request, huntId);
+  if (denied) return denied;
 
   try {
     const hunt = await prisma.hunt.findUnique({
@@ -152,13 +160,14 @@ export async function GET(request: NextRequest, { params }: Context) {
  *       200:
  *         description: Saved.
  *       403:
- *         description: Admin key required.
+ *         description: Host token or admin key required.
  *       409:
  *         description: The hunt has started, or a pin holding a prize would be removed.
  */
 export async function PUT(request: NextRequest, { params }: Context) {
-  if (!isAdminRequest(request)) return NextResponse.json({ error: 'Admin key required' }, { status: 403 });
   const { huntId } = await params;
+  const denied = await refuseNonHost(request, huntId);
+  if (denied) return denied;
   const body = await request.json().catch(() => null);
   const input: PinInput[] = Array.isArray(body?.pins) ? body.pins : [];
   if (!input.length) return NextResponse.json({ error: 'A hunt needs at least one pin' }, { status: 400 });

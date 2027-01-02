@@ -257,8 +257,8 @@ const ProximityComponent = forwardRef<ProximityComponentRef, ProximityComponentP
             <span
               style={{
                 position: 'absolute',
-                left: '83%',
-                top: '17%',
+                left: '79%',
+                top: '21%',
                 transform: 'translate(-50%, -50%)',
                 fontFamily: 'var(--font-data)',
                 fontSize: '0.64rem',

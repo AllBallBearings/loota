@@ -81,6 +81,8 @@ export interface HuntData {
     email?: string;
   };
   isCompleted?: boolean;
+  /** The request proved it came from the host or the platform owner. */
+  canManage?: boolean;
   /** Waiting to start: `pins` is empty until then. */
   awaitingStart?: boolean;
   startsAt?: string | null;

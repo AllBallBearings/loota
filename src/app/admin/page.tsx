@@ -8,7 +8,8 @@ import { LootToken3D } from '@/components/LootToken3D';
 import { ToastStack, ToastItem, ConfirmModal } from '@/components/ToastStack';
 import { AdminWidgets } from '@/components/admin/AdminWidgets';
 import { AdminActivityFeed, formatRelativeTime } from '@/components/admin/AdminActivityFeed';
-import { AdminHuntInspector } from '@/components/admin/AdminHuntInspector';
+import { AdminHuntInspector, type AdminAction } from '@/components/admin/AdminHuntInspector';
+import { getSavedAdminKey, markOwnerDevice, saveAdminKey } from '@/lib/hostIdentity';
 import type {
   AdminOverviewResponse,
   AdminHuntSummary,
@@ -21,7 +22,49 @@ type LootFilter = 'all' | 'coin' | 'giftCard';
 type SortOption = 'newest' | 'active' | 'progress' | 'crew' | 'pins';
 type RailTab = 'widgets' | 'feed' | 'inspect';
 
-const ADMIN_KEY_STORAGE = 'loota_admin_access_key';
+const PAGE_SIZE = 25;
+
+/** Wording for each action's confirmation box. */
+const ACTION_COPY: Record<
+  AdminAction,
+  { title: string; description: string; bullets: string[]; confirm: string; danger: boolean }
+> = {
+  startHunt: {
+    title: 'Start now?',
+    description: 'The loot appears for everyone in the lobby straight away.',
+    bullets: [],
+    confirm: 'Start hunt',
+    danger: false,
+  },
+  endHunt: {
+    title: 'End the hunt?',
+    description: 'Nobody can collect more after this.',
+    bullets: ['Whoever has the most coins wins, including any grand prize', 'Winners can see their prize codes'],
+    confirm: 'End hunt',
+    danger: false,
+  },
+  resetLoot: {
+    title: 'Put all loot back?',
+    description: 'Every loot drop can be collected again, and the scores go back to zero.',
+    bullets: ['Players stay in the hunt', 'The winner and finish time are cleared'],
+    confirm: 'Put loot back',
+    danger: false,
+  },
+  clearLooters: {
+    title: 'Remove all players?',
+    description: 'Everyone who joined will have to join again.',
+    bullets: ['Loot that was collected stays collected'],
+    confirm: 'Remove players',
+    danger: true,
+  },
+  deleteHunt: {
+    title: 'Delete this hunt?',
+    description: 'The hunt, its loot and its player list are removed for good.',
+    bullets: ['Shared links and QR codes stop working', 'This cannot be undone'],
+    confirm: 'Delete permanently',
+    danger: true,
+  },
+};
 
 export default function PlatformAdminPage() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
@@ -43,6 +86,7 @@ export default function PlatformAdminPage() {
   const [sortBy, setSortBy] = useState<SortOption>('newest');
 
   // Layout & inspector state
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [selectedHuntId, setSelectedHuntId] = useState<string | null>(null);
   const [railTab, setRailTab] = useState<RailTab>('widgets');
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -52,7 +96,7 @@ export default function PlatformAdminPage() {
 
   // Confirm modal & admin mutation state
   const [pendingAction, setPendingAction] = useState<{
-    action: 'resetLoot' | 'clearLooters' | 'deleteHunt';
+    action: AdminAction;
     hunt: AdminHuntSummary;
   } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -76,7 +120,7 @@ export default function PlatformAdminPage() {
   useEffect(() => {
     if (typeof window !== 'undefined') {
       setOrigin(window.location.origin);
-      const saved = window.sessionStorage.getItem(ADMIN_KEY_STORAGE);
+      const saved = getSavedAdminKey();
       if (saved) setAdminKey(saved);
     }
   }, []);
@@ -92,9 +136,9 @@ export default function PlatformAdminPage() {
         const res = await fetch('/api/admin/overview', { headers, cache: 'no-store' });
         if (res.status === 401) {
           setAuthRequired(true);
-          if (activeKey) {
-            setAuthError('Invalid admin access key. Please try again.');
-          }
+          const refusal = await res.json().catch(() => ({}));
+          if (refusal.authProtected === false) setAuthError(refusal.message);
+          else if (activeKey) setAuthError('That key is not right. Please try again.');
           setLoading(false);
           setRefreshing(false);
           return;
@@ -107,6 +151,7 @@ export default function PlatformAdminPage() {
 
         const payload: AdminOverviewResponse = await res.json();
         setData(payload);
+        markOwnerDevice();
         setAuthRequired(false);
         setAuthError(null);
         setError(null);
@@ -127,7 +172,9 @@ export default function PlatformAdminPage() {
 
   useEffect(() => {
     if (!autoRefresh || authRequired) return;
-    const id = setInterval(() => fetchOverview(undefined, true), 15000);
+    const id = setInterval(() => {
+      if (!document.hidden) fetchOverview(undefined, true);
+    }, 15000);
     return () => clearInterval(id);
   }, [autoRefresh, authRequired, fetchOverview]);
 
@@ -136,9 +183,7 @@ export default function PlatformAdminPage() {
     const trimmed = adminKeyInput.trim();
     if (!trimmed) return;
     setAdminKey(trimmed);
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.setItem(ADMIN_KEY_STORAGE, trimmed);
-    }
+    saveAdminKey(trimmed);
     await fetchOverview(trimmed);
   };
 
@@ -152,6 +197,8 @@ export default function PlatformAdminPage() {
     setRailCollapsed(false);
     setRailTab('inspect');
     setMobilePane('panel');
+    // On a phone the details replace the list, which may be scrolled far down.
+    if (window.matchMedia('(max-width: 1023px)').matches) window.scrollTo({ top: 0 });
   }, []);
 
   const filteredHunts = useMemo(() => {
@@ -209,6 +256,11 @@ export default function PlatformAdminPage() {
     return sorted;
   }, [data, statusFilter, formatFilter, lootFilter, searchQuery, sortBy]);
 
+  useEffect(
+    () => setVisibleCount(PAGE_SIZE),
+    [statusFilter, formatFilter, lootFilter, searchQuery, sortBy]
+  );
+
   const hasActiveFilters =
     statusFilter !== 'all' ||
     formatFilter !== 'all' ||
@@ -249,6 +301,11 @@ export default function PlatformAdminPage() {
           method: 'DELETE',
           headers,
         });
+      } else if (action === 'startHunt' || action === 'endHunt') {
+        res = await fetch(`/api/hunts/${hunt.id}/${action === 'startHunt' ? 'start' : 'end'}`, {
+          method: 'POST',
+          headers,
+        });
       } else {
         res = await fetch(`/api/admin/hunts/${hunt.id}`, {
           method: 'POST',
@@ -262,7 +319,7 @@ export default function PlatformAdminPage() {
 
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(body.message || 'Admin action failed');
+        throw new Error(body.message || body.error || 'Admin action failed');
       }
 
       if (action === 'deleteHunt' && selectedHuntId === hunt.id) {
@@ -271,7 +328,10 @@ export default function PlatformAdminPage() {
       }
 
       setPendingAction(null);
-      pushToast(body.message || 'Hunt updated.', 'ok');
+      pushToast(
+        action === 'startHunt' ? 'The hunt has started.' : action === 'endHunt' ? 'The hunt has ended.' : body.message || 'Hunt updated.',
+        'ok'
+      );
       await fetchOverview(undefined, true);
     } catch (err) {
       console.error('Admin mutation failed:', err);
@@ -293,7 +353,7 @@ export default function PlatformAdminPage() {
             </span>
             <h1 style={{ fontSize: '1.35rem' }}>Platform Admin</h1>
             <p style={{ margin: 0, fontSize: '0.85rem' }}>
-              Enter your <code>ADMIN_ACCESS_KEY</code> to unlock platform oversight.
+              Enter your admin key to see every hunt, host and player.
             </p>
             <input
               type="password"
@@ -306,7 +366,7 @@ export default function PlatformAdminPage() {
             {authError && <p className="field__error">{authError}</p>}
             <button type="submit" className="btn btn--primary btn--block">
               <Icons.Shield size={16} weight="fill" />
-              Unlock Command Center
+              Unlock dashboard
             </button>
           </form>
         </div>
@@ -321,10 +381,7 @@ export default function PlatformAdminPage() {
         <div className="fullstate" style={{ minHeight: 'calc(100dvh - var(--topbar-h))' }}>
           <div className="fullstate__inner">
             <LootToken3D type="coin" size="md" />
-            <h2 style={{ fontSize: '1.2rem' }}>Loading Platform Oversight…</h2>
-            <p style={{ margin: 0, fontSize: '0.84rem' }}>
-              Aggregating all hunts, claims, and crew activity from Postgres.
-            </p>
+            <h2 style={{ fontSize: '1.2rem' }}>Loading dashboard…</h2>
           </div>
         </div>
       </div>
@@ -370,7 +427,7 @@ export default function PlatformAdminPage() {
         centerSlot={
           <span className={`badge ${data.authProtected ? 'badge--meadow' : 'badge--gold'}`}>
             <Icons.Shield size={13} weight="fill" />
-            Platform Owner · {data.authProtected ? 'Key Locked' : 'Open Dev Mode'}
+            {data.authProtected ? 'Protected by admin key' : 'No admin key set (local only)'}
           </span>
         }
         actions={
@@ -396,7 +453,7 @@ export default function PlatformAdminPage() {
             </button>
             <Link href="/" className="btn btn--gold btn--xs">
               <Icons.Sparkle size={13} weight="fill" />
-              New Drop
+              New Hunt
             </Link>
           </>
         }
@@ -436,13 +493,13 @@ export default function PlatformAdminPage() {
           </div>
           <div className="kpi-card__val-row">
             <span className="kpi-card__val">{kpis.inProgressHunts}</span>
-            <span className="kpi-card__sub">{kpis.waitingHunts} waiting</span>
+            <span className="kpi-card__sub">{kpis.waitingHunts} open</span>
           </div>
         </button>
 
         <div className="kpi-card kpi-card--gold">
           <div className="kpi-card__top">
-            <span className="kpi-card__label">Loot Claimed</span>
+            <span className="kpi-card__label">Loot Collected</span>
             <Icons.Coin size={16} weight="fill" style={{ color: 'var(--gold-dark)' }} />
           </div>
           <div className="kpi-card__val-row">
@@ -455,7 +512,7 @@ export default function PlatformAdminPage() {
 
         <div className="kpi-card">
           <div className="kpi-card__top">
-            <span className="kpi-card__label">Users &amp; Crew</span>
+            <span className="kpi-card__label">People</span>
             <Icons.Users size={16} weight="fill" style={{ color: 'var(--sky)' }} />
           </div>
           <div className="kpi-card__val-row">
@@ -505,7 +562,7 @@ export default function PlatformAdminPage() {
           onClick={() => setMobilePane('panel')}
         >
           <Icons.Chart size={15} />
-          Widgets &amp; Inspect
+          {selectedHunt ? 'Details' : 'Insights'}
         </button>
       </div>
 
@@ -554,7 +611,7 @@ export default function PlatformAdminPage() {
                   aria-pressed={statusFilter === 'waiting'}
                   onClick={() => setStatusFilter('waiting')}
                 >
-                  Waiting
+                  Open
                   <span className="filter-pill__count">{kpis.waitingHunts}</span>
                 </button>
                 <button
@@ -660,7 +717,7 @@ export default function PlatformAdminPage() {
                 )}
               </div>
             ) : (
-              filteredHunts.map((hunt) => {
+              filteredHunts.slice(0, visibleCount).map((hunt) => {
                 const isSelected = selectedHuntId === hunt.id;
                 const isProximity = hunt.type === 'proximity';
 
@@ -688,7 +745,7 @@ export default function PlatformAdminPage() {
                           </span>
                         )}
                         {hunt.status === 'waiting' && (
-                          <span className="badge badge--gold">Open</span>
+                          <span className="badge badge--gold">{hunt.awaitingStart ? 'Not started' : 'Open'}</span>
                         )}
                         {hunt.status === 'completed' && (
                           <span className="badge badge--sky">
@@ -737,7 +794,7 @@ export default function PlatformAdminPage() {
                     <div className="hunt-row__prog">
                       <div className="hunt-row__prog-top">
                         <span>
-                          {hunt.collectedPins}/{hunt.totalPins} claimed
+                          {hunt.collectedPins}/{hunt.totalPins} collected
                         </span>
                         <span>{hunt.completionPct}%</span>
                       </div>
@@ -764,10 +821,10 @@ export default function PlatformAdminPage() {
                         type="button"
                         className="btn btn--subtle btn--xs"
                         onClick={() => selectHuntForInspect(hunt.id)}
-                        title="Inspect hunt details in side panel"
+                        title="Show details in the side panel"
                       >
                         <Icons.Eye size={13} />
-                        Inspect
+                        Details
                       </button>
                       <Link
                         href={`/hunt/${hunt.id}`}
@@ -781,6 +838,16 @@ export default function PlatformAdminPage() {
                   </div>
                 );
               })
+            )}
+            {filteredHunts.length > visibleCount && (
+              <button
+                type="button"
+                className="btn btn--subtle"
+                onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
+              >
+                Show {Math.min(PAGE_SIZE, filteredHunts.length - visibleCount)} more of{' '}
+                {filteredHunts.length - visibleCount}
+              </button>
             )}
           </div>
         </section>
@@ -800,7 +867,7 @@ export default function PlatformAdminPage() {
                 onClick={() => setRailTab('widgets')}
               >
                 <Icons.Chart size={14} weight="fill" />
-                Widgets
+                Insights
               </button>
 
               <button
@@ -823,12 +890,16 @@ export default function PlatformAdminPage() {
                 onClick={() => setRailTab('inspect')}
               >
                 <Icons.Eye size={14} weight="fill" />
-                Inspect
+                Details
                 {selectedHunt && <span className="rail-tab__count">1</span>}
               </button>
             </div>
 
             <div className="rail-pane">
+              <button type="button" className="btn btn--subtle btn--sm mobile-only" onClick={() => setMobilePane('hunts')}>
+                <Icons.Back size={15} />
+                Back to hunts
+              </button>
               {railTab === 'widgets' && (
                 <AdminWidgets
                   data={data}
@@ -862,54 +933,19 @@ export default function PlatformAdminPage() {
         )}
       </main>
 
-      {/* Platform Admin Confirmation Modal */}
-      <ConfirmModal
-        open={pendingAction !== null}
-        title={
-          pendingAction?.action === 'deleteHunt'
-            ? `Delete "${pendingAction.hunt.name}"?`
-            : pendingAction?.action === 'resetLoot'
-              ? `Reset loot for "${pendingAction.hunt.name}"?`
-              : `Clear crew for "${pendingAction?.hunt.name ?? ''}"?`
-        }
-        description={
-          pendingAction?.action === 'deleteHunt'
-            ? 'This permanently removes the hunt, all its pins, and all participation records from PostgreSQL.'
-            : pendingAction?.action === 'resetLoot'
-              ? 'All collected pins in this hunt will return to Open and completion status will be cleared.'
-              : 'All joined looters will be removed from this hunt roster.'
-        }
-        bullets={
-          pendingAction?.action === 'deleteHunt'
-            ? [
-                `Deletes ${pendingAction.hunt.totalPins} pins and ${pendingAction.hunt.participantCount} participations`,
-                'Any shared QR codes or links for this hunt will return 404',
-                'This action cannot be undone',
-              ]
-            : pendingAction?.action === 'resetLoot'
-              ? [
-                  'Resets every collected stash back to uncollected',
-                  'Clears winner and completion timestamp',
-                  'Keeps current crew members in the hunt',
-                ]
-              : [
-                  'Removes all participants from the hunt',
-                  'Preserves pin collection states as-is',
-                  'Players can rejoin using the hunt link or QR code',
-                ]
-        }
-        confirmLabel={
-          pendingAction?.action === 'deleteHunt'
-            ? 'Delete Permanently'
-            : pendingAction?.action === 'resetLoot'
-              ? 'Reset Loot'
-              : 'Clear Crew'
-        }
-        danger={pendingAction?.action !== 'resetLoot'}
-        busy={actionBusy}
-        onConfirm={executeAdminAction}
-        onCancel={() => setPendingAction(null)}
-      />
+      {pendingAction && (
+        <ConfirmModal
+          open
+          title={ACTION_COPY[pendingAction.action].title}
+          description={`${pendingAction.hunt.name}: ${ACTION_COPY[pendingAction.action].description}`}
+          bullets={ACTION_COPY[pendingAction.action].bullets}
+          confirmLabel={ACTION_COPY[pendingAction.action].confirm}
+          danger={ACTION_COPY[pendingAction.action].danger}
+          busy={actionBusy}
+          onConfirm={executeAdminAction}
+          onCancel={() => setPendingAction(null)}
+        />
+      )}
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>

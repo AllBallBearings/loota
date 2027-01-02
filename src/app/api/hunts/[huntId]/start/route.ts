@@ -1,6 +1,6 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { isAdminRequest } from '@/lib/adminAuth';
+import { canManageHunt } from '@/lib/adminAuth';
 import { isAwaitingStart } from '@/lib/huntStart';
 
 /**
@@ -13,20 +13,20 @@ import { isAwaitingStart } from '@/lib/huntStart';
  *       200:
  *         description: Hunt started (or was already live).
  *       403:
- *         description: Admin key required.
+ *         description: Host token or admin key required.
  */
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ huntId: string }> }
 ) {
-  if (!isAdminRequest(request)) {
-    return NextResponse.json({ error: 'Admin key required' }, { status: 403 });
-  }
   const { huntId } = await params;
 
   try {
     const hunt = await prisma.hunt.findUnique({ where: { id: huntId } });
     if (!hunt) return NextResponse.json({ error: 'Hunt not found' }, { status: 404 });
+    if (!canManageHunt(request, hunt)) {
+      return NextResponse.json({ error: 'Only the host can start this hunt' }, { status: 403 });
+    }
     if (isAwaitingStart(hunt)) {
       await prisma.hunt.update({ where: { id: huntId }, data: { startsAt: new Date() } });
     }

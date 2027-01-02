@@ -21,7 +21,7 @@ const STORAGE_KEYS = {
   collectedPins: 'loota_web_collected_pins',
 } as const;
 
-function generateUUID(): string {
+export function generateUUID(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }

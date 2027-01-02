@@ -10,7 +10,6 @@
  */
 
 import { lootLabel } from '@/lib/cardBrands';
-import { THEME } from '@/lib/themeColors';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -35,6 +34,8 @@ import { ARViewport } from './ARViewport';
 import { CompassWalkView } from './CompassWalkView';
 import { TrailheadARHud } from './TrailheadARHud';
 import { useARViewportLock } from './useARViewportLock';
+import { useScreenWakeLock } from './useScreenWakeLock';
+import { preloadXR8 } from '@/lib/ar/providers/eighthWallProvider';
 import { LootaAudioManager } from '@/lib/ar/audioAndHaptics';
 import { AR_GAMEPLAY_CONFIG, DESIGN_TOKENS, type CoinStyle } from '@/lib/ar/experienceConfig';
 import {
@@ -63,6 +64,11 @@ import {
 import '@/styles/ar-player.css';
 
 type PlayerStage = 'loading' | 'join' | 'lobby' | 'playing' | 'victory';
+
+/** Camera tracking that has not worked once after this long is not going to. */
+const CAMERA_TRACKING_GIVE_UP_SEC = 14;
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 interface MobileHuntPlayerProps {
   huntId: string;
@@ -202,6 +208,16 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
   }, [pushToast]);
 
   useARViewportLock(stage === 'playing');
+  // A dimmed screen stops the camera, and with it the tracking that holds the loot in place.
+  useScreenWakeLock(stage === 'playing' || stage === 'lobby');
+
+  // The tracking engine is a large download, so fetch it while the player reads the join screen.
+  const isPhone = Boolean(envCaps?.isMobile);
+  useEffect(() => {
+    if (stage !== 'join' || !isPhone || (requestedModeParam && requestedModeParam !== '8thwall')) return;
+    const { connection } = navigator as Navigator & { connection?: { saveData?: boolean } };
+    if (!connection?.saveData) preloadXR8();
+  }, [stage, isPhone, requestedModeParam]);
 
   // Cleanup sensors & audio on unmount
   useEffect(() => {
@@ -435,8 +451,10 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
       setStage('playing');
       pushToast(
         launchMode === 'simulator'
-          ? '3D Simulator ready — WASD to walk, drag to look, hold Space to summon!'
-          : 'AR active! Follow the compass to find the loot.',
+          ? window.matchMedia('(pointer: coarse)').matches
+            ? 'Use the arrows to walk and drag to look around.'
+            : 'Walk with W A S D, drag to look, and hold Space to summon.'
+          : 'Follow the arrow to the nearest loot.',
         'ok'
       );
     } catch (err) {
@@ -530,10 +548,23 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
     [hunt, playerUserId, fetchHuntState, pushToast, currentLocation, resolvedMode]
   );
 
-  const handleTelemetry = useCallback((t: ARTelemetry, nextAnchors: ARPinAnchorState[]) => {
-    setTelemetry(t);
-    setAnchors(nextAnchors);
-  }, []);
+  const cameraTrackedRef = useRef(false);
+  const handleTelemetry = useCallback(
+    (t: ARTelemetry, nextAnchors: ARPinAnchorState[]) => {
+      setTelemetry(t);
+      setAnchors(nextAnchors);
+      if (t.provider !== '8thwall' || cameraTrackedRef.current) return;
+      if (t.status === 'tracking') {
+        cameraTrackedRef.current = true;
+      } else if ((t.lowLightLimitedSec ?? 0) >= CAMERA_TRACKING_GIVE_UP_SEC) {
+        cameraTrackedRef.current = true; // Switch once; the player can still switch back.
+        setPreferredMode('sensor-fusion');
+        setResolvedMode('sensor-fusion');
+        pushToast('The camera can’t track here, so motion sensors are placing the loot.', 'info');
+      }
+    },
+    [pushToast]
+  );
 
   const handleFocusChange = useCallback((pinId: string | null) => {
     setFocusedPinId(pinId);
@@ -595,16 +626,15 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
   if (loadError) {
     return (
       <div className="ar-overlay-screen">
-        <div className="ar-sheet" style={{ textAlign: 'center' }}>
-          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
-            <Icons.Warning size={36} weight="fill" color={DESIGN_TOKENS.colors.danger} />
-          </div>
-          <h1 style={{ margin: '0 0 8px', fontSize: 22, fontWeight: 800 }}>Hunt Unavailable</h1>
-          <p style={{ margin: '0 0 18px', color: THEME.ink2, fontSize: 14 }}>
-            {loadError}
-          </p>
-          <Link href={`/hunt/${huntId}`} className="ar-cta ar-cta--blaze">
-            Back to Hunt Overview
+        <div className="ar-sheet ar-sheet--center">
+          <Icons.Warning size={40} weight="fill" color={DESIGN_TOKENS.colors.danger} />
+          <h1 className="player-title">This hunt won&apos;t open</h1>
+          <p className="player-text">{loadError}</p>
+          <button type="button" className="ar-cta ar-cta--blaze" onClick={() => window.location.reload()}>
+            Try again
+          </button>
+          <Link href={`/hunt/${huntId}`} className="ar-cta ar-cta--subtle">
+            See hunt page
           </Link>
         </div>
       </div>
@@ -614,19 +644,9 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
   if (stage === 'loading' || !hunt) {
     return (
       <div className="ar-overlay-screen" data-testid="ar-splash">
-        <div className="ar-sheet" style={{ textAlign: 'center', padding: 28 }}>
-          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 14 }}>
-            <LootaLogoMark size={54} />
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 14 }}>
-            <LootToken3D type="coin" size="md" />
-          </div>
-          <h1 style={{ margin: '0 0 6px', fontSize: 24, fontWeight: 800 }}>
-            {AR_GAMEPLAY_CONFIG.copy.brandName} AR
-          </h1>
-          <p style={{ margin: 0, fontSize: 14, color: THEME.ink2 }}>
-            Loading treasure drop &amp; warming up sensors…
-          </p>
+        <div className="ar-sheet ar-sheet--center">
+          <LootToken3D type="coin" size="md" />
+          <h1 className="player-title">Opening the hunt…</h1>
         </div>
       </div>
     );
@@ -642,251 +662,127 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
         {showHowTo && <HowToPlay hunt={hunt} onClose={closeHowTo} />}
         <div className="ar-sheet">
-          {/* Header */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <LootaLogoMark size={38} />
-              <div>
-                <div
-                  style={{
-                    fontFamily: 'var(--font-jetbrains-mono, monospace)',
-                    fontSize: 10.5,
-                    fontWeight: 800,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.08em',
-                    color: THEME.ink3,
-                  }}
-                >
-                  {hunt.type === 'proximity'
-                    ? `Proximity Drop · ${hunt.proximityRadiusFt ?? 100}ft`
-                    : 'GPS Map Treasure Drop'}
-                </div>
-                <h1 style={{ margin: 0, fontSize: 21, fontWeight: 800, lineHeight: 1.15 }}>
-                  {hunt.name || 'Loota Treasure Hunt'}
-                </h1>
-              </div>
+          <header className="player-head">
+            <LootaLogoMark size={42} />
+            <div className="player-head__text">
+              <span className="player-kicker">
+                {hunt.creator?.name ? `${hunt.creator.name} invited you` : 'You’re invited'}
+              </span>
+              <h1 className="player-title">{hunt.name || 'Loota Treasure Hunt'}</h1>
             </div>
-            <Link
-              href={`/hunt/${hunt.id}`}
-              className="ar-pill-btn"
-              style={{ padding: '6px 9px' }}
-              aria-label="Back to Hunt Overview"
-            >
-              <Icons.Back size={15} />
+            <Link href={`/hunt/${hunt.id}`} className="ar-pill-btn player-icon-btn" aria-label="See hunt page">
+              <Icons.Back size={18} />
             </Link>
-          </div>
+          </header>
 
-          {/* In-app browser warning (Instagram / Facebook / TikTok) */}
           {envCaps?.inAppBrowserName && (
-            <div
-              style={{
-                background: THEME.goldSoft,
-                border: `2px solid ${THEME.ink}`,
-                borderRadius: 14,
-                padding: '10px 12px',
-                marginBottom: 12,
-                fontSize: 12.5,
-                fontWeight: 700,
-              }}
-            >
-              Opened inside {envCaps.inAppBrowserName}. For best 6DoF AR camera tracking, tap the
-              menu button and choose <strong>Open in Safari / Chrome</strong>.
-            </div>
+            <p className="player-tip player-tip--warn">
+              You opened this inside {envCaps.inAppBrowserName}, which can block AR. Tap its menu and choose{' '}
+              <strong>Open in Safari / Chrome</strong>.
+            </p>
           )}
 
-          {/* Chrome on iPhone tip (WKWebView separate Location Services & Precise Location toggle) */}
+          {/* Chrome on iPhone has its own Location Services and Precise Location switches. */}
           {envCaps?.isIOSChrome && !envCaps?.inAppBrowserName && (
-            <div
-              style={{
-                background: THEME.skySoft,
-                border: `2px solid ${THEME.ink}`,
-                borderRadius: 14,
-                padding: '10px 12px',
-                marginBottom: 12,
-                fontSize: 12,
-                lineHeight: 1.4,
-                fontWeight: 700,
-                color: THEME.ink,
-              }}
-              data-testid="ar-ios-chrome-tip"
-            >
-              Using Chrome on iPhone? Check{' '}
-              <strong>Settings → Privacy &amp; Security → Location Services → Chrome → Precise Location ON</strong>{' '}
-              (or open this link in <strong>Safari</strong> for the most reliable iPhone GPS &amp; compass lock).
-            </div>
+            <p className="player-tip" data-testid="ar-ios-chrome-tip">
+              On an iPhone, <strong>Safari</strong> finds loot most reliably. To stay in Chrome, turn on{' '}
+              <strong>Settings → Privacy &amp; Security → Location Services → Chrome → Precise Location</strong>.
+            </p>
           )}
 
-          {/* Loot Summary Chips */}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
+          {envCaps && !envCaps.isMobile && (
+            <p className="player-tip">
+              AR needs a phone. <Link href={`/hunt/${hunt.id}`}>Get the QR code</Link> to open this hunt on yours, or try
+              the 3D preview under Options.
+            </p>
+          )}
+
+          <div className="player-chips">
             {coinCount > 0 && (
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  background: THEME.goldSoft,
-                  color: THEME.goldText,
-                  border: `1.5px solid ${THEME.ink}`,
-                  borderRadius: 999,
-                  padding: '4px 10px',
-                  fontSize: 12,
-                  fontWeight: 800,
-                }}
-              >
-                <Icons.Coin size={14} weight="fill" />
-                {coinCount} Gold {coinCount === 1 ? 'Coin' : 'Coins'}
+              <span className="player-chip player-chip--coin">
+                <Icons.Coin size={16} weight="fill" />
+                {count(coinCount, 'Gold Coin')}
               </span>
             )}
             {cardCount > 0 && (
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  background: THEME.epicSoft,
-                  color: THEME.epicDark,
-                  border: `1.5px solid ${THEME.ink}`,
-                  borderRadius: 999,
-                  padding: '4px 10px',
-                  fontSize: 12,
-                  fontWeight: 800,
-                }}
-              >
-                <Icons.Gift size={14} weight="fill" />
-                {cardCount} Epic {cardCount === 1 ? 'Gift Card' : 'Gift Cards'}
+              <span className="player-chip player-chip--epic">
+                <Icons.Gift size={16} weight="fill" />
+                {count(cardCount, 'Gift Card')}
               </span>
             )}
-            {hunt.creator?.name && (
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 5,
-                  background: THEME.surfaceAlt,
-                  color: THEME.ink2,
-                  border: `1.5px solid ${THEME.ink}`,
-                  borderRadius: 999,
-                  padding: '4px 10px',
-                  fontSize: 12,
-                  fontWeight: 700,
-                }}
-              >
-                Host: {hunt.creator.name}
-              </span>
-            )}
+            <span className="player-chip" data-testid="ar-prize-tier">
+              {PRIZE_TIER_LABELS[hunt.prizeTier ?? 'FOR_FUN']}
+            </span>
           </div>
 
-          {hunt.hostNote && (
-            <div className="host-note" data-testid="ar-host-note">
-              <strong>A note from {hunt.creator?.name || 'your host'}</strong>
-              <p style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap' }}>{hunt.hostNote}</p>
-            </div>
-          )}
-
           {hunt.awaitingStart && (
-            <p style={{ margin: '0 0 12px', fontSize: 13 }}>
+            <p className="player-tip player-tip--warn">
               <StartCountdown startsAt={hunt.startsAt} startsInMs={hunt.startsInMs} /> Join now to be ready.
             </p>
           )}
 
-          <p data-testid="ar-prize-tier" style={{ margin: '0 0 12px', fontSize: 12.5, fontWeight: 800 }}>
-            {PRIZE_TIER_LABELS[hunt.prizeTier ?? 'FOR_FUN']}
-          </p>
+          {hunt.hostNote && (
+            <div className="player-note" data-testid="ar-host-note">
+              <strong>{hunt.creator?.name || 'Your host'} says</strong>
+              <p>{hunt.hostNote}</p>
+            </div>
+          )}
 
           {myPrizes.length > 0 && (
-            <div style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
+            <div className="player-stack">
               {myPrizes.map((prize) => (
                 <PrizeRevealCard key={prize.id} prize={prize} />
               ))}
             </div>
           )}
 
-          {/* Player Name + Required 10-Digit Phone */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 12 }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12, fontWeight: 800, color: THEME.ink2 }}>
-                Hunter Name
-              </span>
-              <input
-                type="text"
-                className="ar-input"
-                placeholder="Your name on the leaderboard"
-                value={playerName}
-                onChange={(e) => setPlayerName(e.target.value)}
-                data-testid="ar-join-name"
-              />
-            </label>
+          <label className="player-field">
+            <span>Your name</span>
+            <input
+              type="text"
+              className="ar-input"
+              autoComplete="nickname"
+              placeholder="Shown on the leaderboard"
+              value={playerName}
+              onChange={(e) => setPlayerName(e.target.value)}
+              data-testid="ar-join-name"
+            />
+          </label>
 
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 12, fontWeight: 800, color: THEME.ink2 }}>
-                Mobile Phone (for prize delivery if you win)
-              </span>
-              <input
-                type="tel"
-                inputMode="tel"
-                className="ar-input"
-                placeholder="(555) 123-4567"
-                value={playerPhone}
-                onChange={(e) => setPlayerPhone(formatUSPhone(e.target.value))}
-                data-testid="ar-join-phone"
-              />
-            </label>
-          </div>
+          <label className="player-field">
+            <span>Mobile phone</span>
+            <input
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel-national"
+              className="ar-input"
+              placeholder="(555) 123-4567"
+              aria-describedby="player-phone-why"
+              value={playerPhone}
+              onChange={(e) => setPlayerPhone(formatUSPhone(e.target.value))}
+              data-testid="ar-join-phone"
+            />
+            <small id="player-phone-why">{AR_GAMEPLAY_CONFIG.copy.prizeDisclaimer}</small>
+          </label>
 
-          {/* Prize Disclaimer */}
-          <div
-            style={{
-              background: THEME.goldSoft,
-              border: `1.5px solid ${THEME.ink}`,
-              borderRadius: 12,
-              padding: '9px 11px',
-              marginBottom: 14,
-              fontSize: 11.5,
-              lineHeight: 1.4,
-              color: THEME.ink2,
-            }}
-          >
-            {AR_GAMEPLAY_CONFIG.copy.prizeDisclaimer}
-          </div>
-
-          {joinError && (
-            <div
-              style={{
-                background: THEME.dangerSoft,
-                color: THEME.dangerDark,
-                border: `1.5px solid ${THEME.danger}`,
-                borderRadius: 12,
-                padding: '9px 11px',
-                marginBottom: 12,
-                fontSize: 12.5,
-                fontWeight: 700,
-              }}
-              data-testid="ar-join-error"
-            >
-              {joinError}
-            </div>
-          )}
-
-          <p style={{ margin: '0 0 10px', fontSize: 13, fontWeight: 700 }}>
-            When your phone asks for <strong>location, camera and motion</strong>, tap <strong>Allow</strong> on all of
-            them to take part.
-          </p>
-
-          {/* Action Buttons */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="player-go">
+            {joinError && (
+              <p className="player-tip player-tip--error" role="alert" data-testid="ar-join-error">
+                {joinError}
+              </p>
+            )}
+            <p className="player-go__allow">
+              Tap <strong>Allow</strong> when your phone asks for location, camera and motion.
+            </p>
             <button
               type="button"
               className="ar-cta ar-cta--blaze ar-cta--xl"
               disabled={joining}
-              onClick={() =>
-                handleEnterHunt(
-                  requestedModeParam ?? '8thwall'
-                )
-              }
+              onClick={() => handleEnterHunt(requestedModeParam ?? '8thwall')}
               data-testid="ar-join-live-btn"
             >
               <Icons.Lightning size={28} weight="fill" />
-              <span>{joining ? 'Preparing AR Sensors…' : 'Play in AR'}</span>
+              <span>{joining ? 'Getting ready…' : hunt.awaitingStart ? 'Join the hunt' : 'Play in AR'}</span>
             </button>
 
             <details className="player-options">
@@ -904,7 +800,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
                   data-testid="ar-join-sim-btn"
                 >
                   <Icons.Adventure size={17} weight="bold" />
-                  <span>Play in 3D Simulator (No Camera Needed)</span>
+                  <span>Try the 3D preview (no camera)</span>
                 </button>
               </div>
             </details>
@@ -916,16 +812,45 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
 
   if (stage === 'lobby') {
     return (
-      <div data-testid="ar-lobby" style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: 24, textAlign: 'center' }}>
-        <div style={{ display: 'grid', gap: 12, maxWidth: 340 }}>
-          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800 }}>You&apos;re in!</h1>
-          <p style={{ margin: 0 }}>{hunt.name || 'Loota Treasure Hunt'}</p>
-          <p style={{ margin: 0 }}>
+      <div className="ar-overlay-screen" data-testid="ar-lobby">
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+        <div className="ar-sheet ar-sheet--center">
+          <LootToken3D type="coin" size="md" />
+          <div>
+            <span className="player-kicker">{hunt.name || 'Loota Treasure Hunt'}</span>
+            <h1 className="player-title player-title--xl">You&apos;re in!</h1>
+          </div>
+          <p className="player-countdown">
             <StartCountdown startsAt={hunt.startsAt} startsInMs={hunt.startsInMs} />
           </p>
-          <p style={{ margin: 0, fontSize: 13 }}>
-            {hunt.participants.length} {hunt.participants.length === 1 ? 'hunter' : 'hunters'} joined. Keep this page open.
+
+          <section className="player-crew">
+            <strong>{count(hunt.participants.length, 'hunter')} ready</strong>
+            <div className="player-chips">
+              {hunt.participants.slice(0, 12).map((p) => (
+                <span key={p.userId} className={`player-chip ${p.userId === playerUserId ? 'player-chip--coin' : ''}`}>
+                  {p.userId === playerUserId ? 'You' : p.user?.name || 'Hunter'}
+                </span>
+              ))}
+              {hunt.participants.length > 12 && (
+                <span className="player-chip">+{hunt.participants.length - 12} more</span>
+              )}
+            </div>
+          </section>
+
+          {hunt.hostNote && (
+            <div className="player-note">
+              <strong>{hunt.creator?.name || 'Your host'} says</strong>
+              <p>{hunt.hostNote}</p>
+            </div>
+          )}
+
+          <p className="player-text">
+            Keep this page open and the hunt starts by itself. Turn your sound on, and watch where you walk.
           </p>
+          <Link href={`/hunt/${hunt.id}`} className="ar-cta ar-cta--subtle">
+            See hunt page
+          </Link>
         </div>
       </div>
     );
@@ -933,98 +858,53 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
 
   // ---------------- STAGE 3: VICTORY PODIUM ----------------
   if (stage === 'victory') {
-    const winnerName =
-      hunt.winner?.name || leaderboard[0]?.name || (isCurrentUserWinner ? playerName || 'You' : 'Winner');
+    const winnerName = hunt.winner?.name || leaderboard[0]?.name;
+    const huntName = hunt.name || 'this hunt';
+    const scoredByCoins = hunt.pins.some((p) => (p.objectType ?? 'coin') === 'coin');
 
     return (
       <div className="ar-overlay-screen" data-testid="ar-victory-screen">
-        <div className="ar-sheet ar-sheet--victory" style={{ textAlign: 'center' }}>
-          <div
-            style={{
-              width: 62,
-              height: 62,
-              borderRadius: 18,
-              background: THEME.gold,
-              border: `2.5px solid ${THEME.ink}`,
-              boxShadow: `0 4px 0 ${THEME.ink}`,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginBottom: 12,
-            }}
-          >
-            <Icons.Trophy size={32} weight="fill" color={DESIGN_TOKENS.colors.ink} />
+        <div className="ar-sheet ar-sheet--center ar-sheet--victory">
+          <span className={`player-trophy ${isCurrentUserWinner ? 'player-trophy--won' : ''}`}>
+            <Icons.Trophy size={42} weight="fill" color={DESIGN_TOKENS.colors.ink} />
+          </span>
+          <div>
+            <h1 className="player-title player-title--xl">
+              {isCurrentUserWinner
+                ? 'You won!'
+                : hunt.isCompleted
+                  ? AR_GAMEPLAY_CONFIG.copy.totallyLootedTitle
+                  : AR_GAMEPLAY_CONFIG.copy.everythingsLootedTitle}
+            </h1>
+            <p className="player-text">
+              {isCurrentUserWinner
+                ? `Nobody beat you in ${huntName}.`
+                : winnerName
+                  ? `${winnerName} won ${huntName}.`
+                  : `${huntName} is over. Nobody collected any loot.`}
+            </p>
           </div>
 
-          <h1 style={{ margin: '0 0 6px', fontSize: 26, fontWeight: 800 }}>
-            {hunt.isCompleted
-              ? AR_GAMEPLAY_CONFIG.copy.totallyLootedTitle
-              : AR_GAMEPLAY_CONFIG.copy.everythingsLootedTitle}
-          </h1>
-          <p style={{ margin: '0 0 16px', fontSize: 14, color: THEME.ink2 }}>
-            {isCurrentUserWinner
-              ? `Congratulations! You won ${hunt.name || 'this hunt'}!`
-              : `${winnerName} claimed victory in ${hunt.name || 'this hunt'}.`}
-          </p>
-
-          {/* Leaderboard */}
           {leaderboard.length > 0 && (
-            <div
-              style={{
-                background: THEME.surface,
-                border: `2px solid ${THEME.ink}`,
-                borderRadius: 16,
-                padding: 12,
-                marginBottom: 14,
-                textAlign: 'left',
-              }}
-            >
-              <div
-                style={{
-                  fontFamily: 'var(--font-jetbrains-mono, monospace)',
-                  fontSize: 10.5,
-                  fontWeight: 800,
-                  textTransform: 'uppercase',
-                  color: THEME.ink3,
-                  marginBottom: 8,
-                }}
-              >
-                Final Standings
-              </div>
+            <ol className="player-board" aria-label="Final standings">
               {leaderboard.map((entry, idx) => (
-                <div
-                  key={entry.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '7px 10px',
-                    borderRadius: 10,
-                    background: idx === 0 ? THEME.goldSoft : 'transparent',
-                    fontWeight: 800,
-                    fontSize: 14,
-                  }}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                    {idx === 0 ? (
-                      <Icons.Crown size={16} weight="fill" color={DESIGN_TOKENS.colors.goldDark} />
-                    ) : (
-                      <span>#{idx + 1}</span>
-                    )}
-                    <span>
-                      {entry.name} {entry.id === playerUserId ? '(You)' : ''}
-                    </span>
+                <li key={entry.id} className={entry.id === playerUserId ? 'player-board__me' : undefined}>
+                  <span className="player-board__rank">
+                    {idx === 0 ? <Icons.Crown size={20} weight="fill" /> : idx + 1}
                   </span>
-                  <span style={{ fontFamily: 'var(--font-jetbrains-mono, monospace)' }}>
-                    {entry.count} {hunt.pins.some((p) => (p.objectType ?? 'coin') === 'coin') ? 'coins' : 'loot'}
+                  <span className="player-board__name">
+                    {entry.name} {entry.id === playerUserId ? '(You)' : ''}
                   </span>
-                </div>
+                  <span className="player-board__score">
+                    {scoredByCoins ? count(entry.count, 'coin') : count(entry.count, 'find')}
+                  </span>
+                </li>
               ))}
-            </div>
+            </ol>
           )}
 
           {myPrizes.length > 0 && (
-            <div style={{ display: 'grid', gap: 8, marginBottom: 14 }}>
+            <div className="player-stack">
               {myPrizes.map((prize) => (
                 <PrizeRevealCard key={prize.id} prize={prize} />
               ))}
@@ -1033,38 +913,22 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
 
           {/* Winner Contact Card (shown only when authorized by backend) */}
           {isCurrentUserWinner && hunt.creatorContact && (
-            <div
-              style={{
-                background: THEME.meadowSoft,
-                border: `2px solid ${THEME.ink}`,
-                borderRadius: 16,
-                padding: 14,
-                marginBottom: 14,
-                textAlign: 'left',
-              }}
-              data-testid="ar-winner-contact"
-            >
-              <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 4 }}>
-                Claim Your Prize from {hunt.creator?.name || 'the Host'}
-              </div>
-              <p style={{ margin: '0 0 10px', fontSize: 12.5, color: THEME.ink2 }}>
-                Reach out to collect your payout or gift card:
-              </p>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <div className="player-note player-note--win" data-testid="ar-winner-contact">
+              <strong>Get your prize from {hunt.creator?.name || 'the host'}</strong>
+              <p>Send a message to arrange it.</p>
+              <div className="player-chips">
                 {hunt.creatorContact.phone && (
                   <>
                     <a
                       href={`sms:${hunt.creatorContact.phone}`}
-                      className="ar-pill-btn ar-pill-btn--live"
-                      style={{ textDecoration: 'none' }}
+                      className="ar-pill-btn ar-pill-btn--live player-icon-btn"
                     >
                       <Icons.Phone size={14} weight="fill" />
                       <span>Text Host</span>
                     </a>
                     <a
                       href={`tel:${hunt.creatorContact.phone}`}
-                      className="ar-pill-btn"
-                      style={{ textDecoration: 'none' }}
+                      className="ar-pill-btn player-icon-btn"
                     >
                       <Icons.Phone size={14} />
                       <span>Call</span>
@@ -1076,8 +940,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
                     href={`mailto:${hunt.creatorContact.email}?subject=${encodeURIComponent(
                       `Loota Winner — ${hunt.name || hunt.id}`
                     )}`}
-                    className="ar-pill-btn"
-                    style={{ textDecoration: 'none' }}
+                    className="ar-pill-btn player-icon-btn"
                   >
                     <Icons.Email size={14} />
                     <span>Email Host</span>
@@ -1087,14 +950,12 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
             </div>
           )}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            <Link href={`/hunt/${hunt.id}`} className="ar-cta ar-cta--blaze">
-              View Hunt Command Center
-            </Link>
-            <Link href="/" className="ar-cta ar-cta--subtle">
-              Create Your Own Drop
-            </Link>
-          </div>
+          <Link href={`/hunt/${hunt.id}`} className="ar-cta ar-cta--blaze">
+            See hunt page
+          </Link>
+          <Link href="/" className="ar-cta ar-cta--subtle">
+            Host your own hunt
+          </Link>
         </div>
       </div>
     );
@@ -1129,14 +990,17 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
     <div className="ar-stage" data-testid="ar-active-stage">
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
+      {showHowTo && <HowToPlay hunt={hunt} onClose={closeHowTo} playing />}
+
       {revealed && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Prize unlocked"
-          style={{ position: 'fixed', inset: 0, zIndex: 60, display: 'grid', placeItems: 'center', padding: 20, background: 'rgba(0,0,0,0.6)' }}
+          className="player-prize"
         >
-          <div style={{ width: 'min(360px, 100%)', display: 'grid', gap: 10 }}>
+          <div className="player-stack">
+            <h2 className="player-title player-title--xl">You found a prize!</h2>
             <PrizeRevealCard prize={revealed} />
             <button type="button" className="ar-cta ar-cta--blaze" onClick={() => setRevealed(null)}>
               Keep hunting
@@ -1150,9 +1014,8 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         const label = focused && remainingLabel(focused);
         return label ? (
           <span
-            className="badge badge--gold"
+            className="badge badge--gold player-remaining"
             data-testid="ar-pin-remaining"
-            style={{ position: 'fixed', top: 110, left: '50%', transform: 'translateX(-50%)', zIndex: 40 }}
           >
             {label}
           </span>
@@ -1210,8 +1073,8 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
             const next = !prev;
             pushToast(
               next
-                ? 'Battery Saver ON (1x resolution · 30 FPS)'
-                : 'Battery Saver set to Auto',
+                ? 'Battery saver is on. The picture is a little softer.'
+                : 'Battery saver is automatic again.',
               'info'
             );
             return next;
@@ -1222,7 +1085,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
             ? () => {
                 setIsSummoning(false);
                 setWalkMode(true);
-                pushToast('Camera & SLAM paused — saving battery while you walk', 'ok');
+                pushToast('Camera off. Follow the arrow to save battery.', 'ok');
               }
             : undefined
         }
@@ -1236,7 +1099,7 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
           if (alignmentRef.current) {
             const res = await alignmentRef.current.realignToMap();
             if (res.accuracyMeters !== null) {
-              pushToast(`Re-aligned to map (GPS ±${res.accuracyMeters}m)`, 'ok');
+              pushToast(`Loot lined up with the map again (GPS ±${res.accuracyMeters}m)`, 'ok');
             } else if (
               hunt.type === 'geolocation' &&
               sensorHubRef.current?.getGpsStatus() === 'denied'
@@ -1258,13 +1121,13 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
               pushToast(
                 hunt.type === 'geolocation'
                   ? 'Still waiting for GPS signal — try stepping near a window.'
-                  : 'Map alignment refreshed!',
+                  : 'Loot lined up again.',
                 'info'
               );
             }
           } else {
             setRecenterNonce((n) => n + 1);
-            pushToast('Map alignment refreshed!', 'info');
+            pushToast('Loot lined up again.', 'info');
           }
         }}
         onReloadCamera={handleReloadCamera}
@@ -1280,8 +1143,9 @@ export const MobileHuntPlayer: React.FC<MobileHuntPlayerProps> = ({ huntId }) =>
         }}
         onResetManualYawOffset={() => {
           alignmentRef.current?.resetManualYawOffset();
-          pushToast('Manual alignment reset to compass', 'info');
+          pushToast('Back to your phone’s compass', 'info');
         }}
+        onShowHelp={() => setShowHowTo(true)}
         onExit={() => router.push(`/hunt/${hunt.id}`)}
         simulatorInputRef={simulatorInputRef}
       />

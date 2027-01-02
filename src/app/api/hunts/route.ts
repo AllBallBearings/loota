@@ -2,6 +2,7 @@ import { parseStartConfig } from '@/lib/huntStart';
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdminRequest } from '@/lib/adminAuth';
+import { signPlayerToken } from '@/lib/prize-crypto';
 import { findCardBrand } from '@/lib/cardBrands';
 import { HttpError, parsePrizeConfig } from '@/lib/prizes/rules';
 
@@ -373,7 +374,10 @@ export async function POST(request: NextRequest) {
       return hunt;
     });
 
-    return NextResponse.json({ huntId: newHunt.id }, { status: 201 });
+    return NextResponse.json(
+      { huntId: newHunt.id, hostToken: signPlayerToken('host', newHunt.id, creatorUser.id) },
+      { status: 201 }
+    );
   } catch (error) {
     if (error instanceof HttpError) {
       return NextResponse.json(error.body, { status: error.status });

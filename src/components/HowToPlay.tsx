@@ -20,7 +20,16 @@ function prizeLines(hunt: HuntData): string[] {
 }
 
 /** Shown when a player first opens a hunt, and again from Options. */
-export function HowToPlay({ hunt, onClose }: { hunt: HuntData; onClose: () => void }) {
+export function HowToPlay({
+  hunt,
+  onClose,
+  playing = false,
+}: {
+  hunt: HuntData;
+  onClose: () => void;
+  /** Opened mid-hunt, when joining and permissions are already done. */
+  playing?: boolean;
+}) {
   return (
     <div className="howto" role="dialog" aria-modal="true" aria-labelledby="howto-title" data-testid="how-to-play">
       <div className="howto__card">
@@ -34,9 +43,9 @@ export function HowToPlay({ hunt, onClose }: { hunt: HuntData; onClose: () => vo
         )}
 
         <ol>
-          <li>Enter your name and phone number, then join.</li>
-          <li>Walk around and follow the compass to the hidden loot.</li>
-          <li>Get close, then collect it on your screen. First come, first served.</li>
+          {!playing && <li>Enter your name and phone number, then join.</li>}
+          <li>Follow the arrow to the nearest loot.</li>
+          <li>Get close, aim at it and hold the red button to pull it in. First come, first served.</li>
           <li>The hunt ends when all loot is found or your host ends it.</li>
         </ol>
 
@@ -47,6 +56,7 @@ export function HowToPlay({ hunt, onClose }: { hunt: HuntData; onClose: () => vo
           ))}
         </ul>
 
+        {!playing && (
         <section className="howto__permissions">
           <h3>Tap Allow on everything</h3>
           <p>
@@ -54,9 +64,10 @@ export function HowToPlay({ hunt, onClose }: { hunt: HuntData; onClose: () => vo
             <strong>motion &amp; orientation</strong>. Allow all of them, or you can&apos;t take part.
           </p>
         </section>
+        )}
 
         <button type="button" className="ar-cta ar-cta--blaze ar-cta--xl" onClick={onClose}>
-          Got it, let&apos;s play
+          {playing ? 'Back to the hunt' : 'Got it, let’s play'}
         </button>
       </div>
     </div>

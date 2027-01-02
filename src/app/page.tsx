@@ -10,6 +10,14 @@ import { LootToken3D } from '../components/LootToken3D';
 import { QRCodeSvg } from '../components/QRCodeSvg';
 import { ToastStack, ToastItem } from '../components/ToastStack';
 import {
+  getHostProfile,
+  getHostedHunts,
+  getSavedAdminKey,
+  rememberHostedHunt,
+  saveHostProfile,
+  type HostedHunt,
+} from '../lib/hostIdentity';
+import {
   PrizeSetup,
   buildPrizeRequest,
   EMPTY_PIN_DRAFT,
@@ -47,8 +55,7 @@ export default function HuntCreatorStudio() {
   const [creatorPhone, setCreatorPhone] = useState<string>('');
   const [creatorEmail, setCreatorEmail] = useState<string>('');
   const [preferredContactMethod, setPreferredContactMethod] = useState<'phone' | 'email'>('phone');
-  const [existingUserData, setExistingUserData] = useState<{ phone?: string; email?: string } | null>(null);
-  const [useExistingContact, setUseExistingContact] = useState<boolean>(true);
+  const [hostedHunts, setHostedHunts] = useState<HostedHunt[]>([]);
   const [generatedUrl, setGeneratedUrl] = useState<string>('');
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
   const [isLoading, setIsLoading] = useState(false);
@@ -108,8 +115,11 @@ export default function HuntCreatorStudio() {
   const contactDone = !isContactIncomplete;
   const pinsDone = activePinCount > 0;
 
-  const readyStepsCount = [true, detailsDone, contactDone, pinsDone].filter(Boolean).length;
-  const readinessPct = Math.round((readyStepsCount / 4) * 100);
+  const readyStepsCount = [pinsDone, detailsDone, contactDone].filter(Boolean).length;
+  const readinessPct = Math.round((readyStepsCount / 3) * 100);
+  const placedMarkers = currentHuntType === 'geolocation' ? mapMarkers : proximityMarkers;
+  const hasEmptyGiftCards =
+    prizeDraft.tier === 'FOR_FUN' && placedMarkers.some((pin) => pin.objectType === 'giftCard');
 
   const showError = (field: string, missing: boolean) =>
     missing && (attemptedSubmit || Boolean(touched[field]));
@@ -117,6 +127,11 @@ export default function HuntCreatorStudio() {
   const toggleStep = (key: AccordionKey) => {
     setOpenSteps((prev) => ({ ...prev, [key]: !prev[key] }));
   };
+
+  // On a phone the loot list covers the map, so it starts folded.
+  useEffect(() => {
+    if (window.matchMedia('(max-width: 1023px)').matches) setDockOpen(false);
+  }, []);
 
   const focusStep = (key: AccordionKey, inputId?: string) => {
     setMobilePane('setup');
@@ -128,45 +143,16 @@ export default function HuntCreatorStudio() {
     }
   };
 
-  // Load saved creator contact on mount
+  // A returning host picks up where they left off; their details stay on this device.
   useEffect(() => {
-    const checkExistingUser = async () => {
-      const creatorId = 'a1b2c3d4-e5f6-7890-1234-000000000001';
-      try {
-        const response = await fetch(`/api/users/${creatorId}`);
-        if (response.ok) {
-          const userData = await response.json();
-          if (userData.phone || userData.email) {
-            setExistingUserData({
-              phone: userData.phone,
-              email: userData.email,
-            });
-            if (userData.phone) setCreatorPhone(userData.phone);
-            if (userData.email) setCreatorEmail(userData.email);
-            if (userData.name && userData.name !== 'Anonymous Creator') {
-              setUserName((prev) => prev || userData.name);
-            }
-            // Keep Contact neatly collapsed when saved contact info is loaded
-            setOpenSteps((prev) => ({ ...prev, contact: false }));
-          }
-        }
-      } catch (error) {
-        console.log('No existing user data found:', error);
-      }
-    };
-    checkExistingUser();
+    const profile = getHostProfile();
+    setUserName((prev) => prev || profile.name);
+    setCreatorPhone((prev) => prev || profile.phone);
+    setCreatorEmail((prev) => prev || profile.email);
+    setHostedHunts(getHostedHunts());
+    const adminKey = getSavedAdminKey();
+    if (adminKey) setPrizeDraft((prev) => ({ ...prev, adminKey }));
   }, []);
-
-  const handleContactMethodToggle = (useExisting: boolean) => {
-    setUseExistingContact(useExisting);
-    if (useExisting && existingUserData) {
-      if (existingUserData.phone) setCreatorPhone(existingUserData.phone);
-      if (existingUserData.email) setCreatorEmail(existingUserData.email);
-    } else {
-      setCreatorPhone('');
-      setCreatorEmail('');
-    }
-  };
 
   const handleHuntTypeChange = (type: 'geolocation' | 'proximity') => {
     setCurrentHuntType(type);
@@ -221,7 +207,7 @@ export default function HuntCreatorStudio() {
       huntData = proximityComponentRef.current?.getMarkers() || [];
       if (huntData.length === 0) {
         setMobilePane('canvas');
-        pushToast('Tap inside the sonar ring to place your first proximity drop!', 'warn');
+        pushToast('Tap inside the ring to hide your first loot!', 'warn');
         return;
       }
     }
@@ -248,7 +234,7 @@ export default function HuntCreatorStudio() {
     setIsLoading(true);
     setGeneratedUrl('');
 
-    const creatorId = 'a1b2c3d4-e5f6-7890-1234-000000000001';
+    const creatorId = getHostProfile().id;
 
     try {
       const response = await fetch('/api/hunts', {
@@ -278,10 +264,18 @@ export default function HuntCreatorStudio() {
         throw new Error(errorData.message || 'Failed to create hunt');
       }
 
-      const { huntId } = await response.json();
+      const { huntId, hostToken } = await response.json();
+      saveHostProfile({ name: userName.trim(), phone: creatorPhone.trim(), email: creatorEmail.trim() });
+      rememberHostedHunt({
+        id: huntId,
+        name: huntName.trim(),
+        createdAt: new Date().toISOString(),
+        token: hostToken,
+      });
+      setHostedHunts(getHostedHunts());
       const fullUrl = `${window.location.origin}/hunt/${huntId}`;
       setGeneratedUrl(fullUrl);
-      pushToast('Supply drop is LIVE! Share the link or QR code.', 'ok');
+      pushToast('Your hunt is live. Share the link or QR code.', 'ok');
     } catch (error) {
       console.error('Error generating loot link:', error);
       pushToast((error as Error).message || 'Could not publish hunt.', 'danger');
@@ -369,20 +363,29 @@ export default function HuntCreatorStudio() {
     }
   };
 
+  const nextStep = !pinsDone
+    ? {
+        hint: currentHuntType === 'geolocation' ? 'Tap the map to hide your first loot' : 'Tap the ring to hide your first loot',
+        label: '',
+        go: () => {},
+      }
+    : !detailsDone
+    ? {
+        hint: `${activePinCount} ${activePinCount === 1 ? 'drop' : 'drops'} hidden`,
+        label: 'Name your hunt',
+        go: () => focusStep('details', isHuntNameMissing ? 'hunt-name' : 'user-name'),
+      }
+    : !contactDone
+    ? {
+        hint: 'Almost there',
+        label: 'Add your contact',
+        go: () => focusStep('contact', isPhoneMissing ? 'creator-phone' : 'creator-email'),
+      }
+    : null;
+
   return (
-    <div className="app app--locked">
-      <TopBar
-        reel
-        current="/"
-        centerSlot={
-          <span className="badge badge--meadow">
-            <span className="live-dot" />
-            {currentHuntType === 'geolocation'
-              ? 'GPS Field Mode'
-              : `Sonar Radar · ${proximityRadiusFt}ft`}
-          </span>
-        }
-      />
+    <div className={`app app--locked ${mobilePane === 'canvas' ? 'app--canvas' : ''}`}>
+      <TopBar reel current="/" />
 
       {/* Mobile-only quick switcher between Map/Radar and Setup */}
       <div className="mobile-view-switch" role="tablist" aria-label="Studio view">
@@ -404,7 +407,7 @@ export default function HuntCreatorStudio() {
           onClick={() => setMobilePane('setup')}
         >
           <Icons.Sliders size={15} />
-          Setup ({readyStepsCount}/4)
+          Setup ({readyStepsCount}/3)
         </button>
       </div>
 
@@ -423,15 +426,38 @@ export default function HuntCreatorStudio() {
               <LootToken3D type={currentLootType} size="sm" />
             </div>
 
-            <div className="readiness" title={`${readyStepsCount} of 4 setup steps ready`}>
+            <div className="readiness" title={`${readyStepsCount} of 3 things ready`}>
               <div className="readiness__track">
                 <div className="readiness__fill" style={{ width: `${readinessPct}%` }} />
               </div>
-              <span className="readiness__label">{readyStepsCount}/4 ready</span>
+              <span className="readiness__label">{readyStepsCount}/3 ready</span>
             </div>
           </div>
 
           <div className="inspector__scroll">
+            {hostedHunts.length > 0 && (
+              <details className="my-hunts" data-testid="my-hunts">
+                <summary>
+                  <Icons.Flag size={15} weight="fill" />
+                  My hunts
+                  <span className="dock__badge">{hostedHunts.length}</span>
+                  <Icons.Caret size={15} className="my-hunts__caret" />
+                </summary>
+                <ul>
+                  {hostedHunts.map((h) => (
+                    <li key={h.id}>
+                      <a href={`/hunt/${h.id}`}>
+                        <span>{h.name || 'Untitled Hunt'}</span>
+                        <time dateTime={h.createdAt}>
+                          {new Date(h.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+                        </time>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+
             {/* STEP 1 — Mode & Loot */}
             <section className={`step-card ${openSteps.mode ? 'step-card--active' : ''}`}>
               <button
@@ -507,10 +533,10 @@ export default function HuntCreatorStudio() {
                       aria-pressed={currentLootType === 'coin'}
                       onClick={() => setCurrentLootType('coin')}
                     >
-                      <span className="loot-tile__badge">CASH</span>
+                      <span className="loot-tile__badge">POINTS</span>
                       <LootToken3D type="coin" size="md" />
                       <span className="loot-tile__name">Gold Coin</span>
-                      <span className="loot-tile__desc">Cash &amp; bounty drops</span>
+                      <span className="loot-tile__desc">Collect the most to win</span>
                     </button>
 
                     <button
@@ -519,10 +545,10 @@ export default function HuntCreatorStudio() {
                       aria-pressed={currentLootType === 'giftCard'}
                       onClick={() => setCurrentLootType('giftCard')}
                     >
-                      <span className="loot-tile__badge">EPIC</span>
+                      <span className="loot-tile__badge">PRIZE</span>
                       <LootToken3D type="giftCard" size="md" />
                       <span className="loot-tile__name">Gift Card</span>
-                      <span className="loot-tile__desc">Tickets, swag &amp; perks</span>
+                      <span className="loot-tile__desc">Can hold a real code</span>
                     </button>
                   </div>
                 </div>
@@ -640,32 +666,6 @@ export default function HuntCreatorStudio() {
 
               {openSteps.contact && (
                 <div className="step-card__body">
-                  {existingUserData && (existingUserData.phone || existingUserData.email) && (
-                    <div
-                      className="segmented"
-                      role="group"
-                      aria-label="Contact source"
-                      style={{ marginTop: '0.6rem' }}
-                    >
-                      <button
-                        type="button"
-                        className="segmented__opt"
-                        aria-pressed={useExistingContact}
-                        onClick={() => handleContactMethodToggle(true)}
-                      >
-                        Saved profile
-                      </button>
-                      <button
-                        type="button"
-                        className="segmented__opt"
-                        aria-pressed={!useExistingContact}
-                        onClick={() => handleContactMethodToggle(false)}
-                      >
-                        Custom
-                      </button>
-                    </div>
-                  )}
-
                   <div className="field">
                     <label className="field__label" htmlFor="creator-phone">
                       <span>
@@ -680,7 +680,6 @@ export default function HuntCreatorStudio() {
                       onBlur={() => setTouched((prev) => ({ ...prev, phone: true }))}
                       placeholder="(555) 123-4567"
                       className={`input ${showError('phone', isPhoneMissing) ? 'input--invalid' : ''}`}
-                      readOnly={useExistingContact && Boolean(existingUserData?.phone)}
                     />
                     {showError('phone', isPhoneMissing) && (
                       <p className="field__error">Required for SMS hunt &amp; winner alerts.</p>
@@ -701,7 +700,6 @@ export default function HuntCreatorStudio() {
                       onBlur={() => setTouched((prev) => ({ ...prev, email: true }))}
                       placeholder="you@example.com"
                       className={`input ${showError('email', isEmailMissing) ? 'input--invalid' : ''}`}
-                      readOnly={useExistingContact && Boolean(existingUserData?.email)}
                     />
                     {showError('email', isEmailMissing) && (
                       <p className="field__error">Required to receive your hunt link.</p>
@@ -743,17 +741,20 @@ export default function HuntCreatorStudio() {
                 onClick={() => toggleStep('prizes')}
                 aria-expanded={openSteps.prizes}
               >
-                <span className="step-card__num">4</span>
+                <span className={`step-card__num ${prizeDraft.tier !== 'FOR_FUN' ? 'step-card__num--done' : ''}`}>4</span>
                 <span className="step-card__title-wrap">
                   <span className="step-card__title">Prizes &amp; Limits</span>
                   <span className="step-card__summary">
                     {prizeDraft.tier === 'FOR_FUN' ? 'For fun · no prize' : 'Gift card prize'}
                   </span>
                 </span>
-                <Icons.Caret
-                  size={16}
-                  className={`step-card__chevron ${openSteps.prizes ? 'step-card__chevron--open' : ''}`}
-                />
+                <span className="step-card__status">
+                  <span className="badge badge--muted">Optional</span>
+                  <Icons.Caret
+                    size={16}
+                    className={`step-card__chevron ${openSteps.prizes ? 'step-card__chevron--open' : ''}`}
+                  />
+                </span>
               </button>
               {openSteps.prizes && (
                 <div className="step-card__body">
@@ -771,7 +772,7 @@ export default function HuntCreatorStudio() {
 
           {/* Sticky Publish Footer */}
           <div className="actionbar">
-            {readyStepsCount < 4 && (
+            {(readyStepsCount < 3 || hasEmptyGiftCards) && (
               <div className="todo-chips" aria-label="Remaining steps">
                 {!pinsDone && (
                   <button
@@ -781,8 +782,8 @@ export default function HuntCreatorStudio() {
                       setMobilePane('canvas');
                       pushToast(
                         currentHuntType === 'geolocation'
-                          ? 'Click anywhere on the map to drop loot!'
-                          : 'Click inside the green sonar ring to drop loot!',
+                          ? 'Tap anywhere on the map to drop loot!'
+                          : 'Tap inside the green ring to drop loot!',
                         'info'
                       );
                     }}
@@ -811,6 +812,12 @@ export default function HuntCreatorStudio() {
                     Add contact
                   </button>
                 )}
+                {hasEmptyGiftCards && (
+                  <button type="button" className="todo-chip todo-chip--epic" onClick={() => focusStep('prizes')}>
+                    <Icons.Gift size={12} weight="fill" />
+                    Gift cards are empty: add codes?
+                  </button>
+                )}
               </div>
             )}
 
@@ -823,7 +830,7 @@ export default function HuntCreatorStudio() {
               {isLoading ? (
                 <>
                   <span className="spinner" style={{ width: 16, height: 16, borderTopColor: '#FFFDF8' }} />
-                  Launching Drop…
+                  Publishing…
                 </>
               ) : (
                 <>
@@ -842,7 +849,7 @@ export default function HuntCreatorStudio() {
         >
           {/* Floating Top HUD */}
           <div className="canvas__bar">
-            <div className="hud">
+            <div className="hud canvas__count">
               <Icons.Pin size={16} weight="fill" style={{ color: 'var(--blaze)' }} />
               <span className="hud__count">{activePinCount}</span>
               <span>{activePinCount === 1 ? 'drop' : 'drops'}</span>
@@ -850,7 +857,7 @@ export default function HuntCreatorStudio() {
               <span className="hud__hint">
                 {currentHuntType === 'geolocation'
                   ? 'Click map to drop · Drag pins to fine-tune'
-                  : `Click inside the ${proximityRadiusFt}ft sonar ring`}
+                  : `Click inside the ${proximityRadiusFt}ft ring`}
               </span>
             </div>
 
@@ -887,8 +894,8 @@ export default function HuntCreatorStudio() {
                       onClick={() => setMapView('roadmap')}
                       title="Street map with building outlines"
                     >
-                      <Icons.Map size={14} weight="fill" />
-                      Map
+                      <Icons.Map size={15} weight="fill" />
+                      <span className="canvas__label">Map</span>
                     </button>
                     <button
                       type="button"
@@ -897,8 +904,8 @@ export default function HuntCreatorStudio() {
                       onClick={() => setMapView('satellite')}
                       title="Aerial satellite view with street labels"
                     >
-                      <Icons.Satellite size={14} weight="fill" />
-                      Satellite
+                      <Icons.Satellite size={15} weight="fill" />
+                      <span className="canvas__label">Satellite</span>
                     </button>
                   </div>
 
@@ -924,12 +931,12 @@ export default function HuntCreatorStudio() {
                     {isLocatingGps ? (
                       <>
                         <span className="spinner" style={{ width: 13, height: 13 }} />
-                        Locating…
+                        <span className="canvas__label">Locating…</span>
                       </>
                     ) : (
                       <>
                         <Icons.Locate size={15} weight="fill" style={{ color: 'var(--sky)' }} />
-                        My GPS
+                        <span className="canvas__label">My GPS</span>
                       </>
                     )}
                   </button>
@@ -942,8 +949,8 @@ export default function HuntCreatorStudio() {
                   onClick={undoLastPin}
                   title="Undo last placed pin"
                 >
-                  <Icons.Refresh size={15} />
-                  Undo
+                  <Icons.Undo size={15} />
+                  <span className="canvas__label">Undo</span>
                 </button>
               )}
             </div>
@@ -971,14 +978,14 @@ export default function HuntCreatorStudio() {
                   proximityRadiusFt={proximityRadiusFt}
                   onMarkersChange={setProximityMarkers}
                   onOutOfBounds={(r) =>
-                    pushToast(`Tap inside the ${r}ft sonar ring to drop loot.`, 'warn')
+                    pushToast(`Tap inside the ${r}ft ring to drop loot.`, 'warn')
                   }
                 />
               </div>
             </div>
           )}
 
-          {/* Collapsible Floating Loot Manifest Drawer (Works for BOTH Map & Proximity!) */}
+          {/* Collapsible loot list, shared by the map and the radar */}
           <div className="dock">
             <div
               className="dock__head"
@@ -1035,11 +1042,9 @@ export default function HuntCreatorStudio() {
                             {index + 1}
                           </span>
                           <span className="manifest-row__main">
-                            <span className="manifest-row__coord">
-                              {marker.lat.toFixed(5)}, {marker.lng.toFixed(5)}
-                            </span>
+                            <span className="manifest-row__coord">{isGift ? 'Gift Card' : 'Gold Coin'}</span>
                             <span className="manifest-row__sub">
-                              {isGift ? 'Rare Gift Card' : 'Gold Coin'}
+                              {marker.lat.toFixed(5)}, {marker.lng.toFixed(5)}
                             </span>
                           </span>
                           {isGift ? (
@@ -1070,11 +1075,9 @@ export default function HuntCreatorStudio() {
                             {index + 1}
                           </span>
                           <span className="manifest-row__main">
-                            <span className="manifest-row__coord">
-                              {marker.distanceFt.toFixed(1)}ft · {marker.directionStr}
-                            </span>
+                            <span className="manifest-row__coord">{isGift ? 'Gift Card' : 'Gold Coin'}</span>
                             <span className="manifest-row__sub">
-                              {isGift ? 'Rare Gift Card' : 'Gold Coin'}
+                              {marker.distanceFt.toFixed(1)}ft · {marker.directionStr}
                             </span>
                           </span>
                           {isGift ? (
@@ -1100,7 +1103,7 @@ export default function HuntCreatorStudio() {
                 {activePinCount > 0 && (
                   <div className="dock__foot">
                     <button type="button" className="btn btn--subtle btn--xs btn--block" onClick={undoLastPin}>
-                      <Icons.Refresh size={13} />
+                      <Icons.Undo size={13} />
                       Undo last
                     </button>
                     <button type="button" className="btn btn--danger btn--xs btn--block" onClick={clearPins}>
@@ -1110,6 +1113,31 @@ export default function HuntCreatorStudio() {
                   </div>
                 )}
               </>
+            )}
+          </div>
+
+          {/* Phones only: one button that always leads to the next thing to do */}
+          <div className="next-bar">
+            {nextStep ? (
+              <>
+                <span className="next-bar__hint">{nextStep.hint}</span>
+                {nextStep.label && (
+                  <button type="button" className="btn btn--gold" onClick={nextStep.go}>
+                    {nextStep.label}
+                    <Icons.CaretRight size={15} />
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn--primary btn--lg btn--block"
+                onClick={generateLootLink}
+                disabled={isLoading}
+              >
+                <Icons.Lightning size={19} weight="fill" />
+                {isLoading ? 'Publishing…' : 'Drop Hunt Live'}
+              </button>
             )}
           </div>
         </section>
@@ -1141,10 +1169,15 @@ export default function HuntCreatorStudio() {
                 ))}
               </div>
               <LootToken3D type={currentLootType} size="lg" />
-              <h2 className="launch__title">Your Drop is Live!</h2>
+              <h2 className="launch__title">
+                {startDraft.mode === 'now' ? 'Your Hunt is Live!' : 'Your Hunt is Ready!'}
+              </h2>
               <p className="launch__sub">
                 {huntName ? `"${huntName}"` : 'Your hunt'} has {activePinCount}{' '}
-                {activePinCount === 1 ? 'hidden stash' : 'hidden stashes'} waiting to be claimed.
+                {activePinCount === 1 ? 'loot drop' : 'loot drops'} hidden.{' '}
+                {startDraft.mode === 'manual'
+                  ? 'Open the hunt page and press Commence Looting when everyone is ready.'
+                  : 'Send the link to your players.'}
               </p>
             </div>
 
@@ -1156,10 +1189,10 @@ export default function HuntCreatorStudio() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', minWidth: 0 }}>
                   <span className="badge badge--meadow" style={{ alignSelf: 'flex-start' }}>
                     <Icons.Qr size={13} />
-                    Scan on iPhone
+                    Scan to join
                   </span>
                   <p style={{ margin: 0, fontSize: '0.82rem', fontWeight: 600, color: 'var(--ink-2)' }}>
-                    Point an iPhone camera at this code to jump straight into the Loota AR app, or share the link below.
+                    Players point their phone camera here. No app needed.
                   </p>
                 </div>
               </div>
@@ -1196,7 +1229,7 @@ export default function HuntCreatorStudio() {
               <div className="launch__actions">
                 <button type="button" className="btn btn--primary" onClick={shareHunt}>
                   <Icons.Share size={16} />
-                  Share with Crew
+                  Share with Players
                 </button>
                 <a
                   className="btn btn--gold"
@@ -1205,7 +1238,7 @@ export default function HuntCreatorStudio() {
                   rel="noopener noreferrer"
                 >
                   <Icons.External size={16} />
-                  Open Command Center
+                  Open Hunt Page
                 </a>
               </div>
 

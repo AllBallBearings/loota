@@ -49,6 +49,8 @@ interface TrailheadARHudProps {
   onNudgeYaw?: (deltaDeg: number) => void;
   onSetManualYawOffset?: (offsetDeg: number) => void;
   onResetManualYawOffset?: () => void;
+  /** Opens the how-to-play card, where the page has one. */
+  onShowHelp?: () => void;
   onExit: () => void;
   simulatorInputRef?: React.MutableRefObject<SimulatorInput>;
 }
@@ -96,6 +98,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
   onNudgeYaw,
   onSetManualYawOffset,
   onResetManualYawOffset,
+  onShowHelp,
   onExit,
   simulatorInputRef,
 }) => {
@@ -180,8 +183,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
         <div className="ar-pocket-veil" role="status" data-testid="ar-pocket-saver-veil">
           <div className="ar-pocket-veil__badge">
             <Icons.Lightning size={22} weight="fill" color={DESIGN_TOKENS.colors.meadowBright} />
-            <strong>Pocket Saver Active</strong>
-            <span>Raise your phone or tap anywhere to resume AR</span>
+            <strong>Saving battery</strong>
+            <span>Raise your phone to see the loot again</span>
           </div>
         </div>
       )}
@@ -201,7 +204,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   data-testid="ar-lowlight-gyro-btn"
                 >
                   <Icons.Lightbulb size={14} weight="fill" />
-                  <span>Switch to Gyro (Low Light)</span>
+                  <span>Use motion sensors</span>
                 </button>
                 {huntType === 'geolocation' && onEnterWalkMode && (
                   <button
@@ -212,7 +215,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                     data-testid="ar-lowlight-walk-btn"
                   >
                     <Icons.Adventure size={14} weight="bold" />
-                    <span>Walk Saver (Camera Off)</span>
+                    <span>Walk with camera off</span>
                   </button>
                 )}
               </div>
@@ -266,7 +269,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                 }
                 aria-label={menuView === 'closed' ? 'Open AR menu' : 'Close AR menu'}
                 aria-expanded={menuView !== 'closed'}
-                title="Settings, GPS Alignment & AR Tools"
+                title="Menu"
                 data-testid="ar-menu-btn"
               >
                 <span
@@ -306,7 +309,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                 disabled={realigning}
                 style={{
                   fontSize: 10.5,
-                  fontFamily: 'var(--font-jetbrains-mono, monospace)',
+                  fontFamily: 'var(--font-mono, monospace)',
                   fontWeight: 800,
                   background:
                     telemetry?.gpsStatus === 'denied'
@@ -324,12 +327,12 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                 data-testid="ar-gps-status-chip"
               >
                 {telemetry?.gpsStatus === 'denied'
-                  ? 'GPS Blocked · Tap to Enable'
+                  ? 'Location is off · Tap to fix'
                   : telemetry?.gpsStatus === 'coarse' && telemetry.coarseGpsAccuracyMeters
-                    ? `Coarse GPS ±${telemetry.coarseGpsAccuracyMeters}m · Retry`
+                    ? `Rough location ±${telemetry.coarseGpsAccuracyMeters}m · Retry`
                     : realigning
-                      ? 'Acquiring GPS…'
-                      : 'Acquiring GPS · Tap to Retry'}
+                      ? 'Finding you…'
+                      : 'Finding you · Tap to retry'}
               </button>
             )}
 
@@ -365,7 +368,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                       fontSize="8"
                       fontWeight="900"
                       fill={DESIGN_TOKENS.colors.blazeBright}
-                      fontFamily="var(--font-jetbrains-mono, monospace)"
+                      fontFamily="var(--font-mono, monospace)"
                     >
                       N
                     </text>
@@ -495,8 +498,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                           : telemetry.gpsStatus === 'denied'
                             ? 'Tap to Enable Location'
                             : telemetry.gpsStatus === 'coarse' && telemetry.coarseGpsAccuracyMeters
-                              ? `Coarse GPS (±${telemetry.coarseGpsAccuracyMeters}m) · Retry`
-                              : 'Weak Indoor GPS · Tap to Retry'}
+                              ? `Rough location (±${telemetry.coarseGpsAccuracyMeters}m) · Retry`
+                              : 'Weak GPS · Tap to retry'}
                       </span>
                     </button>
                   ) : telemetry?.horizonFocus ? (
@@ -539,8 +542,8 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                           : huntType === 'geolocation' &&
                               activeMode !== 'simulator' &&
                               !telemetry?.gpsFix
-                            ? 'Locking onto GPS…'
-                            : 'Scanning for loot…'}
+                            ? 'Finding you…'
+                            : 'Looking for loot…'}
                       </span>
                     </div>
                   )}
@@ -693,7 +696,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               <span
                 style={{
                   fontSize: 10.5,
-                  fontFamily: 'var(--font-jetbrains-mono, monospace)',
+                  fontFamily: 'var(--font-mono, monospace)',
                   fontWeight: 800,
                   background: hasManualOffset
                     ? THEME.goldSoft
@@ -730,11 +733,11 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                   <Icons.Locate size={16} weight="bold" color={DESIGN_TOKENS.colors.blaze} />
                 </span>
                 <span className="ar-menu-item__text">
-                  <span className="ar-menu-item__label">Recalibrate GPS &amp; Alignment</span>
+                  <span className="ar-menu-item__label">Loot in the wrong place?</span>
                   <span className="ar-menu-item__desc">
                     {hasManualOffset
-                      ? `Manual offset ${formatSignedDegrees(manualYawOffsetDeg)} · tap to adjust`
-                      : 'Re-sync with map or nudge compass heading'}
+                      ? `Turned by ${formatSignedDegrees(manualYawOffsetDeg)} · tap to change`
+                      : 'Line it up with the map again'}
                   </span>
                 </span>
               </span>
@@ -762,9 +765,9 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                     <Icons.Lightning size={16} weight="fill" color={DESIGN_TOKENS.colors.meadowDark} />
                   </span>
                   <span className="ar-menu-item__text">
-                    <span className="ar-menu-item__label">Walk Saver (Camera Off)</span>
+                    <span className="ar-menu-item__label">Walk Saver</span>
                     <span className="ar-menu-item__desc">
-                      Low-power compass while walking to distant loot
+                      Camera off, arrow on: saves battery on long walks
                     </span>
                   </span>
                 </span>
@@ -787,9 +790,9 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                     <Icons.Sync size={16} weight="bold" />
                   </span>
                   <span className="ar-menu-item__text">
-                    <span className="ar-menu-item__label">Reload Camera</span>
+                    <span className="ar-menu-item__label">Camera frozen?</span>
                     <span className="ar-menu-item__desc">
-                      Restart camera feed without losing loot
+                      Restart it. You keep your loot
                     </span>
                   </span>
                 </span>
@@ -824,7 +827,25 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
             </button>
           </div>
 
-          <div className="ar-menu-divider" />
+          {onShowHelp && (
+            <button
+              type="button"
+              className="ar-menu-item"
+              onClick={() => {
+                setMenuView('closed');
+                onShowHelp();
+              }}
+              data-testid="ar-menu-help-btn"
+            >
+              <span className="ar-menu-item__left">
+                <span className="ar-menu-item__icon">
+                  <Icons.Lightbulb size={16} weight="fill" />
+                </span>
+                <span className="ar-menu-item__label">How to play</span>
+              </span>
+              <Icons.CaretRight size={16} weight="bold" />
+            </button>
+          )}
 
           {/* AR Tools & Debug Submenu Entry */}
           <button
@@ -838,9 +859,9 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                 <Icons.Sliders size={16} weight="bold" />
               </span>
               <span className="ar-menu-item__text">
-                <span className="ar-menu-item__label">AR Tools &amp; Debug</span>
+                <span className="ar-menu-item__label">More settings</span>
                 <span className="ar-menu-item__desc">
-                  Tracking mode, battery saver, telemetry &amp; style
+                  Battery saver, tracking and coin style
                 </span>
               </span>
             </span>
@@ -854,7 +875,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
         <div
           className="ar-card ar-menu-panel ar-menu-panel--bottom"
           role="dialog"
-          aria-label="Align AR with Map"
+          aria-label="Line up the loot"
           data-testid="ar-align-panel"
         >
           <div className="ar-align-header">
@@ -871,7 +892,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               <div>
                 <div className="ar-align-title">
                   <Icons.Locate size={15} weight="bold" color={DESIGN_TOKENS.colors.blaze} />
-                  <span>Align AR with Map</span>
+                  <span>Line up the loot</span>
                 </div>
                 <div className="ar-align-sub" data-testid="ar-gps-status-chip">
                   {telemetry?.gpsFix ? `GPS ±${Math.round(telemetry.gpsFix.accuracy)}m` : 'GPS ready'} ·{' '}
@@ -904,7 +925,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               data-testid="ar-realign-snap-btn"
             >
               <Icons.Locate size={15} weight="bold" />
-              <span>{realigning ? 'Syncing GPS…' : 'Re-Sync GPS & Map'}</span>
+              <span>{realigning ? 'Lining up…' : 'Line up for me'}</span>
             </button>
 
             <button
@@ -1000,7 +1021,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
                 lineHeight: 1.35,
               }}
             >
-              Line up the radar &amp; loot without reloading the page.
+              Or turn the loot by hand until it sits where the map shows it.
             </p>
             {activeMode !== 'simulator' && onReloadCamera && (
               <button
@@ -1026,7 +1047,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
         <div
           className="ar-card ar-menu-panel"
           role="dialog"
-          aria-label="AR Tools and Debug"
+          aria-label="More settings"
           data-testid="ar-debug-panel"
         >
           <div className="ar-menu-header">
@@ -1040,12 +1061,12 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               >
                 <Icons.Back size={13} weight="bold" />
               </button>
-              <strong style={{ fontSize: 13.5 }}>AR Tools &amp; Debug</strong>
+              <strong className="ar-menu-title">More settings</strong>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span
                 style={{
-                  fontFamily: 'var(--font-jetbrains-mono, monospace)',
+                  fontFamily: 'var(--font-mono, monospace)',
                   fontSize: 11,
                   fontWeight: 800,
                   color: THEME.meadowDark,
@@ -1065,30 +1086,38 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
             </div>
           </div>
 
-          <div className="ar-debug-grid">
-            <div className="ar-debug-chip">
-              <strong>Engine</strong>
-              {PROVIDER_LABELS[activeMode]}
+          {onTogglePowerSaver && (
+            <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className={`ar-pill-btn ${powerSaver ? 'ar-pill-btn--live' : ''}`}
+                style={{ flex: 1, fontSize: 11 }}
+                onClick={onTogglePowerSaver}
+                data-testid="ar-power-saver-toggle"
+              >
+                <Icons.Lightning size={13} weight="fill" />
+                <span>Battery saver: {powerSaver ? 'On' : 'Auto'}</span>
+              </button>
+              {huntType === 'geolocation' && activeMode !== 'simulator' && onEnterWalkMode && (
+                <button
+                  type="button"
+                  className="ar-pill-btn"
+                  style={{ flex: 1, fontSize: 11 }}
+                  onClick={() => {
+                    setMenuView('closed');
+                    onEnterWalkMode();
+                  }}
+                  data-testid="ar-tools-walk-mode-btn"
+                >
+                  <Icons.Adventure size={13} weight="bold" />
+                  <span>Walk Saver</span>
+                </button>
+              )}
             </div>
-            <div className="ar-debug-chip">
-              <strong>Locked Pins</strong>
-              {telemetry?.lockedPinCount ?? 0} / {telemetry?.totalActivePins ?? 0}
-            </div>
-            <div className="ar-debug-chip">
-              <strong>Compass / Yaw</strong>
-              {telemetry?.headingDeg !== null && telemetry?.headingDeg !== undefined
-                ? `${Math.round(telemetry.headingDeg)}°`
-                : '—'}{' '}
-              / {Math.round(telemetry?.yawOffsetDeg ?? 0)}°
-            </div>
-            <div className="ar-debug-chip">
-              <strong>Focus Range</strong>
-              {telemetry?.effectiveFocusRangeMeters.toFixed(1) ?? '5.0'}m
-            </div>
-          </div>
+          )}
 
           <div style={{ marginTop: 10 }}>
-            <div style={{ fontWeight: 800, fontSize: 11, marginBottom: 4 }}>Tracking Provider</div>
+            <div style={{ fontWeight: 800, fontSize: 12.5, marginBottom: 6 }}>Tracking</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
               {(['8thwall', 'webxr', 'sensor-fusion', 'simulator'] as ARTrackingMode[]).map(
                 (m) => (
@@ -1107,7 +1136,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
           </div>
 
           <div style={{ marginTop: 10 }}>
-            <div style={{ fontWeight: 800, fontSize: 11, marginBottom: 4 }}>Coin Style</div>
+            <div style={{ fontWeight: 800, fontSize: 12.5, marginBottom: 6 }}>Coin style</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
               {(['classic', 'thickRim', 'detailed', 'beveled'] as CoinStyle[]).map((style) => (
                 <button
@@ -1142,36 +1171,6 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
             </button>
           </div>
 
-          {onTogglePowerSaver && (
-            <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
-              <button
-                type="button"
-                className={`ar-pill-btn ${powerSaver ? 'ar-pill-btn--live' : ''}`}
-                style={{ flex: 1, fontSize: 11 }}
-                onClick={onTogglePowerSaver}
-                data-testid="ar-power-saver-toggle"
-              >
-                <Icons.Lightning size={13} weight="fill" />
-                <span>Battery Saver: {powerSaver ? 'ON (1x·30fps)' : 'AUTO'}</span>
-              </button>
-              {huntType === 'geolocation' && activeMode !== 'simulator' && onEnterWalkMode && (
-                <button
-                  type="button"
-                  className="ar-pill-btn"
-                  style={{ flex: 1, fontSize: 11 }}
-                  onClick={() => {
-                    setMenuView('closed');
-                    onEnterWalkMode();
-                  }}
-                  data-testid="ar-tools-walk-mode-btn"
-                >
-                  <Icons.Adventure size={13} weight="bold" />
-                  <span>Walk Saver</span>
-                </button>
-              )}
-            </div>
-          )}
-
           {activeMode !== 'simulator' && onReloadCamera && (
             <div style={{ marginTop: 8 }}>
               <button
@@ -1190,6 +1189,32 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
             </div>
           )}
 
+          <details className="ar-diagnostics">
+            <summary>Diagnostics</summary>
+          <div className="ar-debug-grid">
+            <div className="ar-debug-chip">
+              <strong>Engine</strong>
+              {PROVIDER_LABELS[activeMode]}
+            </div>
+            <div className="ar-debug-chip">
+              <strong>Locked Pins</strong>
+              {telemetry?.lockedPinCount ?? 0} / {telemetry?.totalActivePins ?? 0}
+            </div>
+            <div className="ar-debug-chip">
+              <strong>Compass / Yaw</strong>
+              {telemetry?.headingDeg !== null && telemetry?.headingDeg !== undefined
+                ? `${Math.round(telemetry.headingDeg)}°`
+                : '—'}{' '}
+              / {Math.round(telemetry?.yawOffsetDeg ?? 0)}°
+            </div>
+            <div className="ar-debug-chip">
+              <strong>Focus Range</strong>
+              {telemetry?.effectiveFocusRangeMeters.toFixed(1) ?? '5.0'}m
+            </div>
+          </div>
+
+          </details>
+
           <p
             style={{
               margin: '10px 0 0',
@@ -1198,8 +1223,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               lineHeight: 1.35,
             }}
           >
-            6DoF Web SLAM powered by 8th Wall Engine Binary (Niantic Spatial, Inc.) with automatic
-            Gyro Sensor Fusion &amp; 3D Simulator fallbacks.
+            Camera tracking powered by 8th Wall Engine Binary (Niantic Spatial, Inc.).
           </p>
         </div>
       )}
@@ -1219,7 +1243,7 @@ export const TrailheadARHud: React.FC<TrailheadARHudProps> = ({
               <Icons.Sync size={28} weight="bold" />
             </div>
             <h2 style={{ margin: '0 0 6px', fontSize: 20, fontWeight: 800 }}>
-              Camera Feed Paused
+              Camera paused
             </h2>
             <p
               style={{

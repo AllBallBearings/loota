@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { verifyAdminAccess } from '@/lib/adminAuth';
+import { isAwaitingStart } from '@/lib/huntStart';
+import type { PrizeTier } from '@/types/hunt';
 
 export type AdminHuntStatus = 'in_progress' | 'waiting' | 'completed';
 
@@ -11,6 +13,12 @@ export interface AdminHuntSummary {
   proximityRadiusFt: number | null;
   status: AdminHuntStatus;
   isCompleted: boolean;
+  /** Published, but its loot stays hidden until the host or the clock starts it. */
+  awaitingStart: boolean;
+  startsAt: string | null;
+  prizeTier: PrizeTier;
+  prizeCount: number;
+  prizesClaimed: number;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -116,7 +124,12 @@ export async function GET(request: NextRequest) {
   const { authorized, protectedMode } = verifyAdminAccess(request);
   if (!authorized) {
     return NextResponse.json(
-      { message: 'Admin access key required', authProtected: true },
+      {
+        message: protectedMode
+          ? 'Admin access key required'
+          : 'Set ADMIN_ACCESS_KEY in the server environment to open the dashboard.',
+        authProtected: protectedMode,
+      },
       { status: 401 }
     );
   }
@@ -140,6 +153,7 @@ export async function GET(request: NextRequest) {
               },
             },
           },
+          prizes: { select: { claimedByUserId: true } },
           participants: {
             orderBy: { joinedAt: 'desc' },
             include: {
@@ -257,7 +271,7 @@ export async function GET(request: NextRequest) {
               huntId: h.id,
               huntName,
               actorName: collectorName,
-              detail: `Claimed ${isGift ? 'Rare Gift Card' : 'Gold Coin'} #${p.order + 1}`,
+              detail: `Collected ${isGift ? 'Gift Card' : 'Gold Coin'} #${p.order + 1}`,
             });
           }
         }
@@ -304,11 +318,12 @@ export async function GET(request: NextRequest) {
       const allPinsClaimed = h.pins.length > 0 && huntCollected === h.pins.length;
       const effectivelyCompleted = h.isCompleted || allPinsClaimed;
 
+      const awaitingStart = !effectivelyCompleted && isAwaitingStart(h, now);
       let status: AdminHuntStatus = 'waiting';
       if (effectivelyCompleted) {
         status = 'completed';
         completedHunts++;
-      } else if (huntCollected > 0 || h.participants.length > 0) {
+      } else if (!awaitingStart && (huntCollected > 0 || h.participants.length > 0)) {
         status = 'in_progress';
         inProgressHunts++;
       } else {
@@ -341,7 +356,7 @@ export async function GET(request: NextRequest) {
         huntId: h.id,
         huntName,
         actorName: h.creator?.name || 'Host',
-        detail: `Dropped ${h.pins.length} ${h.pins.length === 1 ? 'stash' : 'stashes'} (${
+        detail: `Hid ${h.pins.length} ${h.pins.length === 1 ? 'loot drop' : 'loot drops'} (${
           huntType === 'proximity' ? `Proximity ${h.proximityRadiusFt ?? 100}ft` : 'GPS Map'
         })`,
       });
@@ -354,7 +369,7 @@ export async function GET(request: NextRequest) {
           huntId: h.id,
           huntName,
           actorName: h.winner?.name || 'Crew',
-          detail: 'Finished hunt — all stashes claimed',
+          detail: allPinsClaimed ? 'All loot found' : 'Ended by the host',
         });
       }
 
@@ -368,6 +383,11 @@ export async function GET(request: NextRequest) {
         proximityRadiusFt: h.proximityRadiusFt,
         status,
         isCompleted: effectivelyCompleted,
+        awaitingStart,
+        startsAt: h.startsAt ? h.startsAt.toISOString() : null,
+        prizeTier: h.prizeTier,
+        prizeCount: h.prizes.length,
+        prizesClaimed: h.prizes.filter((prize) => prize.claimedByUserId).length,
         createdAt: h.createdAt.toISOString(),
         updatedAt: h.updatedAt.toISOString(),
         completedAt: h.completedAt ? h.completedAt.toISOString() : null,

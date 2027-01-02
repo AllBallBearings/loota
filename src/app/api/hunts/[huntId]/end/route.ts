@@ -1,6 +1,6 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { isAdminRequest } from '@/lib/adminAuth';
+import { canManageHunt } from '@/lib/adminAuth';
 import { finalizeHuntIfExhausted } from '@/lib/prizes/completion';
 
 /**
@@ -13,18 +13,20 @@ import { finalizeHuntIfExhausted } from '@/lib/prizes/completion';
  *       200:
  *         description: Hunt ended (or was already over).
  *       403:
- *         description: Admin key required.
+ *         description: Host token or admin key required.
  */
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ huntId: string }> }
 ) {
-  if (!isAdminRequest(request)) {
-    return NextResponse.json({ error: 'Admin key required' }, { status: 403 });
-  }
   const { huntId } = await params;
 
   try {
+    const target = await prisma.hunt.findUnique({ where: { id: huntId }, select: { id: true, creatorId: true } });
+    if (!target) return NextResponse.json({ error: 'Hunt not found' }, { status: 404 });
+    if (!canManageHunt(request, target)) {
+      return NextResponse.json({ error: 'Only the host can end this hunt' }, { status: 403 });
+    }
     const result = await prisma.$transaction(
       async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "Hunt" WHERE "id" = ${huntId}::uuid FOR UPDATE`;

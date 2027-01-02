@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { Icons } from './Icons';
 
-export function ThemeToggle({ className = 'btn btn--subtle btn--xs' }: { className?: string }) {
+export function ThemeToggle({ className = 'btn btn--subtle btn--xs', iconOnly = false }: { className?: string; iconOnly?: boolean }) {
   const [dark, setDark] = useState(false);
 
   useEffect(() => {
@@ -20,9 +21,11 @@ export function ThemeToggle({ className = 'btn btn--subtle btn--xs' }: { classNa
     setDark(!dark);
   };
 
+  const label = dark ? 'Light mode' : 'Dark mode';
   return (
-    <button type="button" className={className} onClick={toggle} aria-pressed={dark}>
-      {dark ? '\u2600\uFE0F Light mode' : '\uD83C\uDF19 Dark mode'}
+    <button type="button" className={className} onClick={toggle} aria-label={label} title={label}>
+      {dark ? <Icons.Sun size={17} weight="fill" /> : <Icons.Moon size={17} weight="fill" />}
+      {!iconOnly && label}
     </button>
   );
 }

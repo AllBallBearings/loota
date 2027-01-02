@@ -1337,6 +1337,111 @@ test.describe('Loota Mobile Web AR', () => {
     await context.close();
   });
 
+  test('/hunt/[huntId]/play falls back to motion sensors when the camera never tracks, and keeps the screen on', async ({
+    browser,
+  }) => {
+    const huntId = '88888888-8888-4888-8888-888888888888';
+    const userId = '99999999-9999-4999-8999-999999999999';
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 700 },
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+    await page.route(/\/api\/users(\/|\?|$)/, (route) =>
+      route.fulfill({ status: 201, json: { message: 'Registered', userId } })
+    );
+    await page.route(new RegExp(`/api/client/hunts/${huntId}/participants`), (route) =>
+      route.fulfill({ status: 201, json: { message: 'Joined', participationId: 'p' } })
+    );
+    await page.route(new RegExp(`/api/client/hunts/${huntId}(\\?|$)`), (route) =>
+      route.fulfill({
+        json: {
+          id: huntId,
+          name: 'Dark Room Drop',
+          type: 'proximity',
+          proximityRadiusFt: 50,
+          isCompleted: false,
+          winnerId: null,
+          creator: { id: 'host', name: 'Host' },
+          participants: [],
+          pins: [{ id: 'dark-1', order: 0, distanceFt: 18, directionStr: 'N', objectType: 'coin', collectedByUserId: null }],
+        },
+      })
+    );
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+      w.__lootaSkipHowTo = true;
+      w.__wakeLocks = 0;
+      Object.defineProperty(navigator, 'wakeLock', {
+        configurable: true,
+        value: { request: async () => ((w.__wakeLocks += 1), { release: async () => {} }) },
+      });
+      let modules: any[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
+      let raf = 0;
+      let three: unknown = null;
+      const noop = () => {};
+      const gl = new Proxy({}, { get: () => noop });
+      const track = Object.assign(new EventTarget(), { readyState: 'live', muted: false, stop: noop });
+      w.XR8 = {
+        loadChunk: async () => {},
+        XrConfig: { device: () => ({ ANY: 'any', MOBILE: 'mobile' }) },
+        XrController: {
+          configure: noop,
+          updateCameraProjectionMatrix: noop,
+          recenter: noop,
+          pipelineModule: () => ({ name: 'reality' }),
+        },
+        GlTextureRenderer: { pipelineModule: () => ({ name: 'gltexturerenderer', onRender: noop }) },
+        Threejs: {
+          xrScene: () => three,
+          pipelineModule: () => ({
+            name: 'threejsrenderer',
+            onStart: () => {
+              three = {
+                scene: new w.THREE.Scene(),
+                camera: new w.THREE.PerspectiveCamera(60, 0.5, 0.05, 500),
+                renderer: { toneMapping: 0, toneMappingExposure: 1, setSize: noop, setRenderTarget: noop },
+              };
+            },
+          }),
+        },
+        clearCameraPipelineModules: () => (modules = []),
+        addCameraPipelineModules: (next: unknown[]) => modules.push(...next),
+        run: ({ canvas }: { canvas: HTMLCanvasElement }) => {
+          modules.forEach((m) => m.onCameraStatusChange?.({ status: 'hasStream', stream: { getVideoTracks: () => [track] } }));
+          modules.forEach((m) => m.onStart?.({ canvas, canvasWidth: canvas.width, canvasHeight: canvas.height }));
+          modules.forEach((m) => m.onAttach?.({ GLctx: gl }));
+          const loop = () => {
+            modules.forEach((m) => m.onUpdate?.({ processCpuResult: { reality: { trackingStatus: 'LIMITED' } } }));
+            modules.forEach((m) => m.onRender?.());
+            raf = requestAnimationFrame(loop);
+          };
+          raf = requestAnimationFrame(loop);
+        },
+        stop: () => {
+          cancelAnimationFrame(raf);
+          modules.forEach((m) => m.onDetach?.());
+        },
+      };
+    });
+
+    await page.goto(`/hunt/${huntId}/play`);
+    await page.getByTestId('ar-join-name').fill('Night Owl');
+    await page.getByTestId('ar-join-phone').fill('5552223333');
+    await page.getByTestId('ar-join-live-btn').click();
+    await expect(page.getByTestId('ar-active-stage')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __wakeLocks: number }).__wakeLocks)).toBeGreaterThan(0);
+    await expect(page.getByTestId('ar-lowlight-gyro-btn')).toBeVisible({ timeout: 12000 });
+
+    await expect(page.getByText(/motion sensors are placing the loot/)).toBeVisible({ timeout: 25000 });
+    await page.getByTestId('ar-menu-btn').click();
+    await expect(page.getByTestId('ar-provider-badge')).toContainText('Gyro');
+    await context.close();
+  });
+
   test('/hunt/[huntId]/play requests geolocation synchronously inside iOS Safari user gesture, falls back to indoor Wi-Fi location on high-accuracy timeout, and recovers from blocked GPS via HUD button', async ({
     browser,
   }) => {
@@ -1707,7 +1812,7 @@ test.describe('Loota Mobile Web AR', () => {
     const enableBtn = page.getByTestId('ar-enable-gps-btn');
     await expect(enableBtn).toBeVisible({ timeout: 4000 });
     await expect(enableBtn).toContainText('Tap to Enable Location');
-    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('GPS Blocked');
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Location is off');
 
     // 4. User enables Location and taps the on-screen "Tap to Enable Location" pill (indoors: high-accuracy times out -> coarse Wi-Fi succeeds!)
     await page.evaluate(() => {
@@ -2844,7 +2949,7 @@ test.describe('Loota Mobile Web AR', () => {
       d.emitNorthCompass();
       d.emitGps(0, 2100);
     });
-    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Coarse GPS ±2100m', {
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Rough location ±2100m', {
       timeout: 5000,
     });
     await expect(page.getByTestId('ar-tracking-hint')).toContainText(/Enable Precise Location/i);
@@ -3139,7 +3244,7 @@ test.describe('Loota Mobile Web AR', () => {
     // 2. Chrome-on-iOS tip renders clearly, Join sheet top is NEVER clipped even on a 540px-tall screen,
     //    and .ar-input font-size is >= 16px so iOS Safari never auto-zooms on focus!
     await expect(page.getByTestId('ar-ios-chrome-tip')).toBeVisible();
-    await expect(page.getByTestId('ar-ios-chrome-tip')).toContainText('Precise Location ON');
+    await expect(page.getByTestId('ar-ios-chrome-tip')).toContainText('Precise Location');
 
     const joinMetrics = await page.evaluate(() => {
       const sheet = document.querySelector('.ar-sheet')!;
@@ -3160,12 +3265,12 @@ test.describe('Loota Mobile Web AR', () => {
     await expect(page.getByTestId('ar-active-stage')).toBeVisible();
 
     // 3. Coarse ±3200m GPS stays in coarse state EVEN after tapping "Retry" (requestFreshGpsFix guard)
-    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Coarse GPS ±3200m', {
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Rough location ±3200m', {
       timeout: 5000,
     });
     await expect(page.getByTestId('ar-tracking-hint')).toContainText(/Chrome/i);
     await page.getByTestId('ar-gps-status-chip').click();
-    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Coarse GPS ±3200m');
+    await expect(page.getByTestId('ar-gps-status-chip')).toContainText('Rough location ±3200m');
 
     // 4. Emit precise GPS (6m) -> live gameplay HUD stays uncluttered (no provider/GPS/Walk Saver/Align/Tools clutter!)
     await page.evaluate(() => {

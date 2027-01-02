@@ -1,5 +1,5 @@
 import { isAwaitingStart } from '@/lib/huntStart';
-import { isAdminRequest } from '@/lib/adminAuth';
+import { canManageHunt } from '@/lib/adminAuth';
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 
@@ -282,7 +282,7 @@ export async function GET(
     }
 
     // Determine if requester should see contact information
-    const isCreator = requesterId === hunt.creatorId;
+    const canManage = canManageHunt(request, hunt);
     const isWinner = requesterId === hunt.winnerId;
     const isCompleted = hunt.isCompleted;
 
@@ -294,6 +294,7 @@ export async function GET(
     const processedHunt = {
       ...hunt,
       awaitingStart,
+      canManage,
       startsInMs: awaitingStart && hunt.startsAt ? hunt.startsAt.getTime() - now.getTime() : null,
       pinCount: hunt.pins.length,
       pins: (awaitingStart ? [] : hunt.pins).map(pin => ({
@@ -329,8 +330,8 @@ export async function GET(
     };
 
     // Add contact information based on authorization and hunt completion
-    if (isCompleted && isCreator && hunt.winnerId) {
-      // Creator can see winner's contact info for completed hunts
+    if (isCompleted && canManage && hunt.winnerId) {
+      // The host can see the winner's contact info for completed hunts
       const winnerUser = hunt.participants.find(p => p.userId === hunt.winnerId)?.user;
       processedHunt.winnerContact = {
         name: winnerUser?.name,
@@ -355,7 +356,7 @@ export async function GET(
     delete (processedHunt as Record<string, unknown>).preferredContactMethod;
 
     // Remove participant contact info unless authorized
-    if (!isCreator || !isCompleted) {
+    if (!canManage || !isCompleted) {
       processedHunt.participants = hunt.participants.map(p => ({
         ...p,
         user: {
@@ -448,8 +449,8 @@ export async function DELETE(
       return NextResponse.json({ message: 'Hunt not found' }, { status: 404 });
     }
 
-    if (!isAdminRequest(request) && (await prisma.prize.count({ where: { huntId } }))) {
-      return NextResponse.json({ message: 'Admin key required to delete a prize hunt' }, { status: 403 });
+    if (!canManageHunt(request, existingHunt)) {
+      return NextResponse.json({ message: 'Only the host can delete this hunt' }, { status: 403 });
     }
 
     await prisma.hunt.delete({

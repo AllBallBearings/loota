@@ -1,5 +1,5 @@
 import { cardPayload, lootLabel } from '../src/lib/cardBrands';
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { randomUUID } from 'crypto';
 
 /**
@@ -29,10 +29,17 @@ async function hunt(request: APIRequestContext, pins: object[], extra: object = 
     },
   });
   expect(res.status(), await res.text()).toBe(201);
-  const id = (await res.json()).huntId as string;
+  const { huntId: id, hostToken } = (await res.json()) as { huntId: string; hostToken: string };
   const data = await (await request.get(`/api/client/hunts/${id}`)).json();
-  return { id, creatorId, pinIds: data.pins.map((p: { id: string }) => p.id) as string[] };
+  return { id, creatorId, hostToken, pinIds: data.pins.map((p: { id: string }) => p.id) as string[] };
 }
+
+/** Makes this browser the one that published the hunt. */
+const hostOn = (page: Page, h: { id: string; hostToken: string }) =>
+  page.addInitScript(
+    (hunts) => localStorage.setItem('loota_host_hunts', JSON.stringify(hunts)),
+    [{ id: h.id, name: 'Mine', createdAt: new Date().toISOString(), token: h.hostToken }]
+  );
 
 const collect = (request: APIRequestContext, huntId: string, pinId: string, userId: string, extra: object = {}) =>
   request.post(`/api/hunts/${huntId}/pins/${pinId}/collect`, {
@@ -257,7 +264,6 @@ test('a scheduled hunt opens by itself and rejects bad start times', async ({ re
 test('players wait in the lobby until looting commences', async ({ page, request }) => {
   const h = await hunt(request, [{ distanceFt: 10, directionStr: 'N', x: 0, y: 10 }], {
     manualStart: true,
-    creatorId: 'a1b2c3d4-e5f6-7890-1234-000000000001', // the web studio's host ID
   });
   await page.addInitScript(() => Object.assign(window, { __lootaSkipHowTo: true }));
   await page.goto(`/hunt/${h.id}/play`);
@@ -268,8 +274,8 @@ test('players wait in the lobby until looting commences', async ({ page, request
   await expect(page.getByTestId('ar-lobby')).toContainText('Waiting for the host');
 
   const host = await page.context().newPage();
+  await hostOn(host, h);
   await host.goto(`/hunt/${h.id}`);
-  await host.getByLabel('Admin key to start').fill(process.env.ADMIN_ACCESS_KEY ?? '');
   await host.getByRole('button', { name: 'Commence Looting' }).click();
   await expect(host.getByTestId('host-start-panel')).toBeHidden();
   await page.bringToFront();
@@ -280,7 +286,6 @@ test('the host can move, add and remove pins only before the start', async ({ pa
   const pin = (y: number, objectType = 'coin') => ({ distanceFt: y, directionStr: 'N', x: 0, y, objectType });
   const h = await hunt(request, [pin(10, 'giftCard'), pin(20)], {
     manualStart: true,
-    creatorId: 'a1b2c3d4-e5f6-7890-1234-000000000001',
     prizeTier: 'HOST_SUPPLIED',
     prizes: [{ pinIndex: 0, title: 'Card', payload: { code: 'KEEP' } }],
   });
@@ -295,8 +300,8 @@ test('the host can move, add and remove pins only before the start', async ({ pa
   expect((await dropCard.json()).code).toBe('PIN_HAS_PRIZE');
 
   // Through the screen: move the card, remove the old coin, add a new one.
+  await hostOn(page, h);
   await page.goto(`/hunt/${h.id}`);
-  await page.getByLabel('Admin key to start').fill(process.env.ADMIN_ACCESS_KEY ?? '');
   await page.getByRole('button', { name: 'Edit Pins' }).click();
   const editor = page.getByTestId('pin-editor');
   const dish = editor.locator('#proximity-circle');
@@ -346,8 +351,6 @@ test('studio publishes a gift card hunt and the player sees the code on collect'
   await page.locator('#hunt-name').fill('UI Prize Hunt');
   await page.locator('#user-name').fill('Host');
   await page.getByRole('button', { name: /Winner Contact/ }).click();
-  const contact = page.getByRole('button', { name: 'Custom' });
-  if (await contact.isVisible()) await contact.click();
   const unique = Date.now().toString();
   await page.locator('#creator-phone').fill(unique);
   await page.locator('#creator-email').fill(`${unique}@example.test`);
@@ -544,4 +547,92 @@ test('a waiting hunt page centers on the player and offers My GPS', async ({ pag
     await page.setViewportSize({ width: 1440, height: 800 });
     await page.screenshot({ path: process.env.SHOT });
   }
+});
+
+test('only the browser that published a hunt, or the admin, can run it', async ({ request }) => {
+  const pins = [{ distanceFt: 5, directionStr: 'N' }];
+  const mine = await hunt(request, pins, { manualStart: true });
+  const other = await hunt(request, pins, { manualStart: true });
+  const token = { 'X-Host-Token': mine.hostToken };
+  const start = (headers?: Record<string, string>) => request.post(`/api/hunts/${mine.id}/start`, { headers });
+
+  expect((await start()).status()).toBe(403);
+  // Creator IDs are public, and another host's token is for another hunt.
+  expect((await start({ 'X-Host-Token': mine.creatorId })).status()).toBe(403);
+  expect((await start({ 'X-Host-Token': other.hostToken })).status()).toBe(403);
+  for (const action of ['end', 'reset']) {
+    const res = await request.post(`/api/hunts/${mine.id}/${action}`, {
+      data: { userId: mine.creatorId, resetPins: true, clearParticipants: true },
+    });
+    expect(res.status(), action).toBe(403);
+  }
+  expect((await request.delete(`/api/hunts/${mine.id}`, { headers: key() })).status()).toBe(403);
+
+  expect((await start(token)).status()).toBe(200);
+  const seen = async (headers?: Record<string, string>) =>
+    (await request.get(`/api/client/hunts/${mine.id}`, { headers })).json();
+  expect((await seen()).canManage).toBe(false);
+  expect((await seen(token)).canManage).toBe(true);
+  expect((await request.post(`/api/hunts/${mine.id}/end`, { headers: token })).status()).toBe(200);
+});
+
+test('the winner\'s contact details go to the host and nobody else', async ({ request }) => {
+  const h = await hunt(request, [{ distanceFt: 5, directionStr: 'N' }]);
+  const phone = String(Date.now()).slice(-10);
+  const reg = await request.post('/api/users/register', { data: { name: 'Winner', phone, deviceId: randomUUID() } });
+  await collect(request, h.id, h.pinIds[0], (await reg.json()).userId);
+
+  const view = async (headers?: Record<string, string>, query = '') =>
+    (await request.get(`/api/client/hunts/${h.id}${query}`, { headers })).json();
+  expect((await view({ 'X-Host-Token': h.hostToken })).winnerContact?.phone).toContain(phone);
+  expect(JSON.stringify(await view())).not.toContain(phone);
+  // Claiming to be the host by their public ID is not enough.
+  expect((await view(undefined, `?userId=${h.creatorId}`)).winnerContact).toBeFalsy();
+});
+
+test('the studio lists this host\'s hunts and never shows another host\'s details', async ({ browser, request }) => {
+  const h = await hunt(request, [{ distanceFt: 5, directionStr: 'N' }], { name: 'Hunt I made' });
+  const mine = await (await browser.newContext()).newPage();
+  await hostOn(mine, h);
+  await mine.goto('/');
+  const list = mine.getByTestId('my-hunts');
+  await list.locator('summary').click();
+  await expect(list.getByRole('link', { name: /Mine/ })).toHaveAttribute('href', `/hunt/${h.id}`);
+
+  const stranger = await (await browser.newContext()).newPage();
+  await stranger.goto('/');
+  await expect(stranger.locator('#user-name')).toHaveValue('');
+  await expect(stranger.getByTestId('my-hunts')).toHaveCount(0);
+  await stranger.getByRole('button', { name: /Winner Contact/ }).click();
+  await expect(stranger.locator('#creator-phone')).toHaveValue('');
+  await expect(stranger.locator('#creator-email')).toHaveValue('');
+});
+
+test('the owner can find, start and end a hunt from the dashboard on a phone', async ({ browser, request }) => {
+  const name = `Dash ${randomUUID().slice(0, 8)}`;
+  const h = await hunt(request, [{ distanceFt: 5, directionStr: 'N' }], { name, manualStart: true });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const overview = (headers?: Record<string, string>) => request.get('/api/admin/overview', { headers });
+  expect((await overview()).status()).toBe(401);
+
+  await page.goto('/admin');
+  await page.locator('input[type="password"]').fill(process.env.ADMIN_ACCESS_KEY ?? '');
+  await page.keyboard.press('Enter');
+  await page.getByLabel('Search hunts').fill(name);
+  const row = page.locator('.hunt-row');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('Not started');
+  await row.click();
+  for (const label of ['Start now', 'End hunt']) {
+    await page.getByRole('button', { name: label }).click();
+    await page.getByRole('dialog').getByRole('button', { name: label === 'Start now' ? 'Start hunt' : label }).click();
+    await expect(page.getByRole('dialog')).toBeHidden();
+  }
+  await expect(page.getByRole('button', { name: 'End hunt' })).toHaveCount(0);
+  expect((await (await request.get(`/api/client/hunts/${h.id}`)).json()).isCompleted).toBe(true);
+  await page.getByRole('button', { name: 'Back to hunts' }).click();
+  await expect(row).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await context.close();
 });

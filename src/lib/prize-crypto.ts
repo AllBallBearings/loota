@@ -47,11 +47,14 @@ export function decryptPrizePayload(encrypted: string): PrizePayload {
   return JSON.parse(plain.toString('utf8')) as PrizePayload;
 }
 
+/** 'host' proves the browser that published a hunt; the other two belong to players. */
+type TokenScope = 'hunt' | 'prize' | 'host';
+
 /**
  * User IDs are visible in public hunt payloads, so they cannot authorise a reveal.
  * These signed tokens are only handed to the player at join / claim time.
  */
-export function signPlayerToken(scope: 'hunt' | 'prize', id: string, userId: string): string | undefined {
+export function signPlayerToken(scope: TokenScope, id: string, userId: string): string | undefined {
   const key = readKey();
   if (!key) return undefined;
   return createHmac('sha256', key).update(`${scope}:${id}:${userId}`).digest('base64url');
@@ -59,7 +62,7 @@ export function signPlayerToken(scope: 'hunt' | 'prize', id: string, userId: str
 
 export function verifyPlayerToken(
   token: string | null | undefined,
-  scope: 'hunt' | 'prize',
+  scope: TokenScope,
   id: string,
   userId: string
 ): boolean {

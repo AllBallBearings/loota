@@ -1,16 +1,18 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { LootaLogoMark } from './LootaLogo';
 import { ThemeToggle } from './ThemeToggle';
+import { isOwnerDevice } from '@/lib/hostIdentity';
 
-const NAV = [
-  { href: '/', label: 'Drop Studio' },
+const NAV = [{ href: '/', label: 'Host a Hunt' }];
+const SUPPORT = { href: '/support', label: 'Support' };
+/** Shown once the owner has unlocked the dashboard on this device. */
+const OWNER_NAV = [
   { href: '/admin', label: 'Admin' },
   { href: '/ar-lab', label: 'AR Lab' },
   { href: '/swagger', label: 'API' },
-  { href: '/support', label: 'Support' },
 ];
 
 interface TopBarProps {
@@ -28,7 +30,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   centerSlot,
   actions,
   current,
-}) => (
+}) => {
+  const [owner, setOwner] = useState(false);
+  useEffect(() => setOwner(isOwnerDevice()), []);
+  // The owner's links take Support's place, so the bar still fits a phone.
+  const showOwnerNav = owner || OWNER_NAV.some((item) => item.href === current);
+
+  return (
   <header className="topbar">
     <Link href="/" className="brand" aria-label="Loota home">
       <LootaLogoMark size={34} />
@@ -52,10 +60,10 @@ export const TopBar: React.FC<TopBarProps> = ({
 
     {centerSlot && <div className="topbar__center">{centerSlot}</div>}
 
-    <ThemeToggle className="btn btn--subtle btn--xs topbar__theme" />
+    <ThemeToggle iconOnly className="btn btn--subtle btn--icon topbar__theme" />
 
     <nav className="topnav" aria-label="Primary">
-      {NAV.map((item) => (
+      {[...NAV, ...(showOwnerNav ? OWNER_NAV : [SUPPORT])].map((item) => (
         <Link
           key={item.href}
           href={item.href}
@@ -72,7 +80,8 @@ export const TopBar: React.FC<TopBarProps> = ({
       )}
     </nav>
   </header>
-);
+  );
+};
 
 export const Footer: React.FC = () => (
   <footer className="footer">

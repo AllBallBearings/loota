@@ -97,7 +97,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                 borderRadius: 11,
                 border: '2px solid var(--outline)',
                 background: danger ? 'var(--danger-soft)' : 'var(--gold-soft)',
-                color: danger ? 'var(--danger-dark)' : '#7C5200',
+                color: danger ? 'var(--danger-dark)' : 'var(--gold-text)',
                 display: 'grid',
                 placeItems: 'center',
                 flexShrink: 0,

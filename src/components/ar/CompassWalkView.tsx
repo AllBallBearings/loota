@@ -228,7 +228,7 @@ export const CompassWalkView: React.FC<CompassWalkViewProps> = ({
               fontSize="8.5"
               fontWeight="900"
               fill={DESIGN_TOKENS.colors.blazeBright}
-              fontFamily="var(--font-jetbrains-mono, monospace)"
+              fontFamily="var(--font-mono, monospace)"
             >
               N
             </text>
